@@ -145,7 +145,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
       planCaching(
         this.connectionPlan,
         clientOptions?.caching,
-        internalClientOptions?.sha256HexDigest,
+        internalClientOptions?.sha384HexDigest,
         internalClientOptions?.platformCachingProvider,
       ),
     );

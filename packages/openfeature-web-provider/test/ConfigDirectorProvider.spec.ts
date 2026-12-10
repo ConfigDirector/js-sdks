@@ -45,7 +45,7 @@ const jsonConfig = (key: string, value: unknown) => ({
 const logger = createStubbedLogger();
 
 const CACHED_VALUES_STORAGE_KEY =
-  "configdirector-sdk:cached-values:cc677751b8441e282621773a9be4622b11cd5bcffce54caabdd19f60e07d556c";
+  "configdirector-sdk:cached-values:123b130936aac74303517cf354911163d0971d5eeae87566308ec1800904cd1371f564593069b60bd7f544850b9e9c48";
 
 // These tests exercise ConfigDirectorProvider the way a real consumer would: registered with the
 // OpenFeature web SDK and evaluated through an OpenFeature client, with the ConfigDirector SDK

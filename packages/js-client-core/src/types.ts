@@ -83,7 +83,7 @@ export type CachingOptions = {
   provider?: CachingProvider;
 };
 
-export type Sha256HexDigest = (text: string) => Promise<string>;
+export type Sha384HexDigest = (text: string) => Promise<string>;
 
 export type PlatformCachingProvider = (clientSdkKeyDigest: Promise<string>) => CachingProvider | undefined;
 
@@ -93,7 +93,7 @@ export type InternalClientOptions = {
   urlFactory?: UrlFactory;
   transport?: Transport;
   instanceIdStorage?: InstanceIdStorage;
-  sha256HexDigest?: Sha256HexDigest;
+  sha384HexDigest?: Sha384HexDigest;
   platformCachingProvider?: PlatformCachingProvider;
 };
 

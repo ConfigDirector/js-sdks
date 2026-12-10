@@ -8,8 +8,9 @@ jest.mock("@react-native-async-storage/async-storage", () =>
   jest.requireActual("@react-native-async-storage/async-storage/jest"),
 );
 
-const CACHED_VALUES_STORAGE_KEY =
-  "configdirector-sdk:cached-values:cc677751b8441e282621773a9be4622b11cd5bcffce54caabdd19f60e07d556c";
+const SDK_KEY_SHA384_DIGEST =
+  "123b130936aac74303517cf354911163d0971d5eeae87566308ec1800904cd1371f564593069b60bd7f544850b9e9c48";
+const CACHED_VALUES_STORAGE_KEY = `configdirector-sdk:cached-values:${SDK_KEY_SHA384_DIGEST}`;
 
 const stringConfig = (key: string, value: string) => ({
   [key]: { id: `id-${key}`, key, type: "string", value, valueId: `value-id-${key}` },
@@ -53,7 +54,7 @@ describe("createClient's cached values with AsyncStorage installed", () => {
     fetchSpy.mockRestore();
   });
 
-  test("keeps the last values in AsyncStorage with only the SDK key's SHA-256 digest, under a key derived from that digest, and serves them with reason cached when the app starts without a network", async () => {
+  test("keeps the last values in AsyncStorage with only the SDK key's SHA-384 digest, under a key derived from that digest, and serves them with reason cached when the app starts without a network", async () => {
     const firstRun = createClient("sdk-key", { logger });
     await firstRun.initialize({ id: "user-1" });
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -61,7 +62,7 @@ describe("createClient's cached values with AsyncStorage installed", () => {
     const storedEntry = (await AsyncStorage.getItem(CACHED_VALUES_STORAGE_KEY)) as string;
     expect(storedEntry).not.toContain("sdk-key");
     expect(JSON.parse(storedEntry)).toMatchObject({
-      clientSdkKeyDigest: "cc677751b8441e282621773a9be4622b11cd5bcffce54caabdd19f60e07d556c",
+      clientSdkKeyDigest: SDK_KEY_SHA384_DIGEST,
       contextTag: { contextKind: "user", contextId: "user-1" },
       configs: stringConfig("my-config", "from-server"),
     });

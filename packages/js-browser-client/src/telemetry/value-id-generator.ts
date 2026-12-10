@@ -9,6 +9,6 @@ export const generateValueId = async (
   if (typeof crypto === "undefined" || crypto.subtle == null) {
     return undefined;
   }
-  const hashBuffer = await crypto.subtle.digest("SHA-256", encoder.encode(v?.toString() ?? ""));
+  const hashBuffer = await crypto.subtle.digest("SHA-384", encoder.encode(v?.toString() ?? ""));
   return toBase62(new Uint8Array(hashBuffer, 0, DIGEST_BYTES), BASE62_LENGTH);
 };

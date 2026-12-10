@@ -57,8 +57,9 @@ const waitForTelemetryReport = () =>
     { timeout: 8_000, interval: 50 },
   );
 
-const CACHED_VALUES_STORAGE_KEY =
-  "configdirector-sdk:cached-values:cc677751b8441e282621773a9be4622b11cd5bcffce54caabdd19f60e07d556c";
+const SDK_KEY_SHA384_DIGEST =
+  "123b130936aac74303517cf354911163d0971d5eeae87566308ec1800904cd1371f564593069b60bd7f544850b9e9c48";
+const CACHED_VALUES_STORAGE_KEY = `configdirector-sdk:cached-values:${SDK_KEY_SHA384_DIGEST}`;
 
 describe("ConfigDirectorClient", () => {
   let client: ConfigDirectorClient;
@@ -680,7 +681,7 @@ describe("ConfigDirectorClient", () => {
   });
 
   describe("cached values", () => {
-    test("keeps the last values in localStorage with only the SDK key's SHA-256 digest, under a key derived from that digest, and serves them with reason cached on a launch that cannot connect", async () => {
+    test("keeps the last values in localStorage with only the SDK key's SHA-384 digest, under a key derived from that digest, and serves them with reason cached on a launch that cannot connect", async () => {
       await commands.mswUseSseHandler(SSE_URL, [[{ data: full(stringConfig("my-config", "from-server")) }]]);
       const firstRun = createClient("sdk-key", { logger });
       await firstRun.initialize({ id: "user-1" });
@@ -689,7 +690,7 @@ describe("ConfigDirectorClient", () => {
       const storedEntry = localStorage.getItem(CACHED_VALUES_STORAGE_KEY) as string;
       expect(storedEntry).not.toContain("sdk-key");
       expect(JSON.parse(storedEntry)).toMatchObject({
-        clientSdkKeyDigest: "cc677751b8441e282621773a9be4622b11cd5bcffce54caabdd19f60e07d556c",
+        clientSdkKeyDigest: SDK_KEY_SHA384_DIGEST,
         contextTag: { contextKind: "user", contextId: "user-1" },
         configs: stringConfig("my-config", "from-server"),
       });

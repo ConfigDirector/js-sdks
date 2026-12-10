@@ -22,10 +22,10 @@ describe("ValueIdGenerator", () => {
   });
 
   test.each([
-    ["hello", "1MoOW7eqAPjhZeoELVwO9G"],
-    ["world", "2Cg0gndCS8p6nDE5aa6LcI"],
-    ["42", "3VWjGpOwynZPh07ivDC56c"],
-    ["", "6ve2WrOl3mnciB6WIL2fIa"],
+    ["hello", "2jbLiz7aDmQcrA8EuwSGIV"],
+    ["world", "510G6Y2s0lTVeSansn7khQ"],
+    ["42", "4MWzvhfJy9K7HJY1IKHSl4"],
+    ["", "1iyAr03mEvQQNyxDk93bYY"],
   ])("produces known output for %j", async (input, expected) => {
     expect(await generateValueId(input)).toBe(expected);
   });

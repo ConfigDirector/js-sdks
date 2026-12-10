@@ -5,7 +5,7 @@ import type {
   ConfigDirectorLogger,
   ConfigStateMap,
   PlatformCachingProvider,
-  Sha256HexDigest,
+  Sha384HexDigest,
 } from "./types";
 import type { ConnectionPlan } from "./connection-plan";
 import { utf8ByteLength } from "@shared/utf8-byte-length";
@@ -45,14 +45,14 @@ type EntryParseOutcome = Extract<CachedValuesRead, { outcome: "stored" | "first 
 
 export type CachingPlan =
   | { kind: "cache"; provider: CachingProvider; clientSdkKeyDigest: Promise<string> }
-  | { kind: "no cache"; reason: "offline mode" | "turned off" | "no SHA-256 available" | "no provider available" };
+  | { kind: "no cache"; reason: "offline mode" | "turned off" | "no SHA-384 available" | "no provider available" };
 
 export type CachedValuesAdoption = "adopt" | "live values already arrived" | "context mismatch";
 
 export const planCaching = (
   connectionPlan: ConnectionPlan,
   caching: CachingOptions | undefined,
-  sha256HexDigest: Sha256HexDigest | undefined,
+  sha384HexDigest: Sha384HexDigest | undefined,
   platformCachingProvider: PlatformCachingProvider | undefined,
 ): CachingPlan => {
   if (connectionPlan.kind === "stay-offline") {
@@ -61,10 +61,10 @@ export const planCaching = (
   if (caching?.enabled === false) {
     return { kind: "no cache", reason: "turned off" };
   }
-  if (!sha256HexDigest) {
-    return { kind: "no cache", reason: "no SHA-256 available" };
+  if (!sha384HexDigest) {
+    return { kind: "no cache", reason: "no SHA-384 available" };
   }
-  const clientSdkKeyDigest = sha256HexDigest(connectionPlan.clientSdkKey);
+  const clientSdkKeyDigest = sha384HexDigest(connectionPlan.clientSdkKey);
   const provider = caching?.provider ?? platformCachingProvider?.(clientSdkKeyDigest);
   if (!provider) {
     return { kind: "no cache", reason: "no provider available" };
