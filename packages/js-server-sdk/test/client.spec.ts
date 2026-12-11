@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { createClient } from "../src";
+import { ConfigDirectorValidationError } from "../src/testing";
 import { DefaultConfigDirectorClient } from "../src/DefaultConfigDirectorClient";
 import { ServerTelemetryEventCollector } from "../src/telemetry";
 import type { ServerTelemetryClient } from "../src/telemetry";
@@ -112,6 +113,139 @@ describe("ConfigDirectorClient", () => {
       expect(() => createClient("sdk-key", { logger, connection: { url: "not a url" } })).toThrow(
         "Invalid base URL 'not a url'",
       );
+    });
+
+    describe("telemetry options", () => {
+      test("throws a validation error when the event queue limit is 99", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 99 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit '99'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("throws a validation error when the event queue limit is 100,001", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 100_001 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit '100001'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("throws a validation error when the event queue limit is 150.5", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 150.5 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit '150.5'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("throws a validation error when the event queue limit is NaN", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: NaN } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit 'NaN'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("throws a validation error when the event queue limit is the string '5000'", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: "5000" as unknown as number } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit '5000'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("throws a validation error when an offline client's event queue limit is 99", () => {
+        const createConfiguredClient = () =>
+          createClient({ logger, connection: { mode: "offline" }, telemetry: { eventQueueLimit: 99 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry event queue limit '99'. It must be a whole number between 100 and 100000.",
+        );
+      });
+
+      test("creates the client when the event queue limit is 100", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 100 } });
+
+        expect(createConfiguredClient).not.toThrow();
+      });
+
+      test("creates the client when the event queue limit is 100,000", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 100_000 } });
+
+        expect(createConfiguredClient).not.toThrow();
+      });
+
+      test("throws a validation error when the flush interval is 0", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: 0 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry flush interval '0'. It must be a positive number of milliseconds.",
+        );
+      });
+
+      test("throws a validation error when the flush interval is -1", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: -1 } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry flush interval '-1'. It must be a positive number of milliseconds.",
+        );
+      });
+
+      test("throws a validation error when the flush interval is NaN", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: NaN } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry flush interval 'NaN'. It must be a positive number of milliseconds.",
+        );
+      });
+
+      test("throws a validation error when the flush interval is Infinity", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: Infinity } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry flush interval 'Infinity'. It must be a positive number of milliseconds.",
+        );
+      });
+
+      test("throws a validation error when the flush interval is the string '30000'", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: "30000" as unknown as number } });
+
+        expect(createConfiguredClient).toThrow(ConfigDirectorValidationError);
+        expect(createConfiguredClient).toThrow(
+          "Invalid telemetry flush interval '30000'. It must be a positive number of milliseconds.",
+        );
+      });
+
+      test("creates the client when the flush interval is 1 millisecond", () => {
+        const createConfiguredClient = () =>
+          createClient("sdk-key", { logger, telemetry: { flushInterval: 1 } });
+
+        expect(createConfiguredClient).not.toThrow();
+      });
     });
   });
 
@@ -2242,6 +2376,98 @@ describe("ConfigDirectorClient", () => {
           }),
         }),
       );
+    });
+
+    describe("telemetry settings", () => {
+      type DroppedEventsReport = { droppedEvents: { evaluatedConfig: number; capturedContexts: number } };
+
+      let reports: DroppedEventsReport[];
+
+      beforeEach(() => {
+        reports = [];
+        server.use(
+          makeFullSseHandler({ greeting: serverConfig("greeting", "string", "hello") }),
+          http.post(TELEMETRY_URL, async ({ request }) => {
+            reports.push((await request.json()) as DroppedEventsReport);
+            return new Response(null, { status: 204 });
+          }),
+        );
+      });
+
+      test("drops the oldest evaluation beyond 70 when the event queue limit is 100", async () => {
+        const client = createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 100 } });
+        await client.initialize();
+        for (let evaluation = 1; evaluation <= 71; evaluation++) {
+          client.getValue("greeting", "in-code default");
+        }
+
+        client.dispose();
+
+        await vi.waitFor(() => expect(reports).toHaveLength(1));
+        expect(reports[0].droppedEvents.evaluatedConfig).toBe(1);
+      });
+
+      test("drops the oldest context beyond 30 when the event queue limit is 100", async () => {
+        const client = createClient("sdk-key", { logger, telemetry: { eventQueueLimit: 100 } });
+        await client.initialize();
+        for (let user = 1; user <= 31; user++) {
+          client.getValue("greeting", "in-code default", { id: `user-${user}` });
+        }
+
+        client.dispose();
+
+        await vi.waitFor(() => expect(reports).toHaveLength(1));
+        expect(reports[0].droppedEvents.capturedContexts).toBe(1);
+      });
+
+      test("drops the oldest evaluation beyond 3,500 when the event queue limit is left out", async () => {
+        const client = createClient("sdk-key", { logger });
+        await client.initialize();
+        for (let evaluation = 1; evaluation <= 3_501; evaluation++) {
+          client.getValue("greeting", "in-code default");
+        }
+
+        client.dispose();
+
+        await vi.waitFor(() => expect(reports).toHaveLength(1));
+        expect(reports[0].droppedEvents.evaluatedConfig).toBe(1);
+      });
+
+      test("sends the next report 1,000 milliseconds after the previous one when the flush interval is 1,000", async () => {
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", { logger, telemetry: { flushInterval: 1_000 } });
+        await client.initialize();
+        client.getValue("greeting", "in-code default");
+        await vi.advanceTimersByTimeAsync(5_000);
+        client.getValue("greeting", "in-code default");
+
+        await vi.advanceTimersByTimeAsync(999);
+
+        expect(reports).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(reports).toHaveLength(2);
+        client.dispose();
+      });
+
+      test("sends the next report 30,000 milliseconds after the previous one when the flush interval is left out", async () => {
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", { logger });
+        await client.initialize();
+        client.getValue("greeting", "in-code default");
+        await vi.advanceTimersByTimeAsync(5_000);
+        client.getValue("greeting", "in-code default");
+
+        await vi.advanceTimersByTimeAsync(29_999);
+
+        expect(reports).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(reports).toHaveLength(2);
+        client.dispose();
+      });
     });
   });
 

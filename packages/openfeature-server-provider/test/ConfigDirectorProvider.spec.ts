@@ -3,6 +3,7 @@ import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { OpenFeature, ProviderEvents, ProviderNotReadyError, ProviderStatus } from "@openfeature/server-sdk";
 import { ConfigDirectorProvider } from "../src";
+import { ConfigDirectorValidationError } from "@shared/errors";
 import { SSE_URL, POLLING_URL, TELEMETRY_URL, createStubbedLogger } from "./helpers";
 
 const buildResponse = (stream: ReadableStream) => {
@@ -950,5 +951,15 @@ describe("ConfigDirectorProvider (via @openfeature/server-sdk)", () => {
       const [entry] = await trackedEventsSentOnClose();
       expect(entry?.contextIdentifier).toBe("user-7");
     });
+  });
+
+  test("throws a validation error when the telemetry event queue limit is 99", () => {
+    const createConfiguredProvider = () =>
+      new ConfigDirectorProvider("sdk-key", { logger, telemetry: { eventQueueLimit: 99 } });
+
+    expect(createConfiguredProvider).toThrow(ConfigDirectorValidationError);
+    expect(createConfiguredProvider).toThrow(
+      "Invalid telemetry event queue limit '99'. It must be a whole number between 100 and 100000.",
+    );
   });
 });

@@ -146,7 +146,7 @@ export type ConfigDirectorClientOptions = {
      * ConfigDirector keeps a count of dropped events. If the number of dropped events is higher than
      * 50% of the total events, ConfigDirector will issue a notification alert in the dashboard.
      *
-     * A number between 100 and 100,000. Defaults to 5,000.
+     * A whole number between 100 and 100,000. Defaults to 5,000.
      */
     eventQueueLimit?: number;
 
@@ -156,7 +156,7 @@ export type ConfigDirectorClientOptions = {
      * Decrease this number if your application consistently captures a large number of events in short
      * periods of time in order to reduce memory footprint from a large event queue.
      *
-     * Defaults to 30,000 milliseconds (30 seconds)
+     * A positive, finite number. Defaults to 30,000 milliseconds (30 seconds)
      */
     flushInterval?: number;
   };

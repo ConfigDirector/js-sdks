@@ -42,9 +42,7 @@ import { ServerTelemetryEventCollector, type ServerTelemetryClient } from "./tel
 import { discardingTelemetryClient } from "./telemetry/discarding";
 import { generateValueId } from "./telemetry/value-id-generator";
 import { admitTrackedEvent } from "@shared/telemetry/tracked-events";
-
-const DEFAULT_FLUSH_INTERVAL = 30_000;
-const DEFAULT_EVENT_QUEUE_LIMIT = 5_000;
+import { telemetrySettingsOf, type TelemetrySettings } from "./telemetry-settings";
 
 const liveTimeoutWarningDetails: { [M in LiveConnectionMode]: string } = {
   streaming:
@@ -122,8 +120,10 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     this.metaContext = clientOptions?.metadata ?? {};
     this.connectionPlan = planConnection(serverSdkKey, clientOptions?.connection);
     this.configEvaluator = new ConfigEvaluator(this.logger);
+    const telemetrySettings = telemetrySettingsOf(clientOptions?.telemetry);
     this.usageEventCollector =
-      internalClientOptions?.telemetry ?? this.buildTelemetryClient(sdkOptions, clientOptions);
+      internalClientOptions?.telemetry ??
+      this.buildTelemetryClient(sdkOptions, clientOptions, telemetrySettings);
     this.transport = internalClientOptions?.transport ?? this.buildTransport(sdkOptions, clientOptions);
 
     this.transport.on("configBundleReceived", (configBundle: ConfigBundle) => {
@@ -249,22 +249,22 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
   private buildTelemetryClient(
     sdkOptions: IdentifyingSdkOptions,
     clientOptions: ConfigDirectorClientOptions | undefined,
+    telemetrySettings: TelemetrySettings,
   ): ServerTelemetryClient {
     const plan = this.connectionPlan;
     switch (plan.kind) {
       case "stay-offline":
         return discardingTelemetryClient;
       case "connect": {
-        const queueLimit = clientOptions?.telemetry?.eventQueueLimit ?? DEFAULT_EVENT_QUEUE_LIMIT;
         return new ServerTelemetryEventCollector({
           sdkKey: plan.serverSdkKey,
           sdkIdentity: sdkOptions,
           metaContext: clientOptions?.metadata ?? {},
           logger: this.logger,
           baseUrl: plan.baseUrl,
-          flushIntervalDelay: clientOptions?.telemetry?.flushInterval ?? DEFAULT_FLUSH_INTERVAL,
-          evaluationQueueLimit: Math.ceil(queueLimit * 0.7),
-          contextLimit: Math.floor(queueLimit * 0.3),
+          flushIntervalDelay: telemetrySettings.flushInterval,
+          evaluationQueueLimit: Math.ceil(telemetrySettings.eventQueueLimit * 0.7),
+          contextLimit: Math.floor(telemetrySettings.eventQueueLimit * 0.3),
           urlFactory: defaultUrlFactory,
           valueIdGenerator: generateValueId,
         });

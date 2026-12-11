@@ -3,6 +3,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { register, getConfigClient, ConfigDirectorInitializationError } from "../src/server";
+import { ConfigDirectorValidationError } from "../src/server/testing";
 
 const writeValuesFile = async (contents: string): Promise<string> => {
   const directory = await mkdtemp(join(tmpdir(), "configdirector-nextjs-offline-"));
@@ -62,6 +63,22 @@ describe("register() in offline mode", () => {
   test("rejects a missing server SDK key outside offline mode", async () => {
     await expect(register({ serverSdkKey: "", connection: { mode: "streaming" } })).rejects.toThrow(
       "The ConfigDirector serverSdkKey must be provided to register()",
+    );
+    expect(() => getConfigClient()).toThrow("not initialized");
+  });
+
+  test("rejects a telemetry event queue limit of 99 with ConfigDirectorValidationError and installs no singleton", async () => {
+    const rejection = await register({
+      connection: { mode: "offline" },
+      telemetry: { eventQueueLimit: 99 },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(rejection).toBeInstanceOf(ConfigDirectorValidationError);
+    expect((rejection as Error).message).toBe(
+      "Invalid telemetry event queue limit '99'. It must be a whole number between 100 and 100000.",
     );
     expect(() => getConfigClient()).toThrow("not initialized");
   });
