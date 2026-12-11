@@ -6,7 +6,11 @@ import type {
   ConfigValueType,
 } from "../types";
 import type { UrlLike } from "@shared/url";
-import type { DiscreteEventList, AggregatedEventList, DroppedEvents } from "@shared/telemetry/types";
+import type {
+  TelemetryAggregatedEvents,
+  TelemetryDiscreteEvents,
+  TelemetryDroppedEvents,
+} from "@shared/telemetry/types";
 import type { ContextSizeLimitReason, EvaluatedConfigEvent } from "@shared/telemetry/telemetry-events";
 import type { TrackedEventAdmission } from "@shared/telemetry/tracked-events";
 export * from "@shared/telemetry/types";
@@ -21,9 +25,9 @@ export type EventReport = {
     appName?: string;
     appVersion?: string;
   },
-  discreteEvents: DiscreteEventList;
-  aggregatedEvents: AggregatedEventList;
-  droppedEvents?: DroppedEvents;
+  discreteEvents: TelemetryDiscreteEvents;
+  aggregatedEvents: TelemetryAggregatedEvents;
+  droppedEvents: TelemetryDroppedEvents;
 };
 
 /**

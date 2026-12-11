@@ -1,4 +1,7 @@
 import { type ConfigDirectorContext } from "../types";
+import type { EvaluatedConfigEvent, InvalidContextEvent } from "./telemetry-events";
+import type { TrackedEventEntry } from "./tracked-events";
+import type { TelemetryValue } from "./utils";
 
 export type ReportableEvent = Record<string | symbol, any>;
 
@@ -16,9 +19,20 @@ export type AggregatedEvent<T extends ReportableEvent> = {
   event: T;
 };
 
-export type DiscreteEventList = Record<string | symbol, ReportableEvent[]>;
-export type AggregatedEventList = Record<string | symbol, AggregatedEvent<ReportableEvent>[]>;
-export type DroppedEvents = Record<string, number>;
+export type TelemetryDiscreteEvents = {
+  capturedContexts?: ConfigDirectorContext[];
+  trackedEvents: TrackedEventEntry[];
+};
+
+export type TelemetryAggregatedEvents = {
+  evaluatedConfig: AggregatedEvent<EvaluatedConfigEvent<TelemetryValue>>[];
+  invalidContext: AggregatedEvent<InvalidContextEvent>[];
+};
+
+export type TelemetryDroppedEvents = {
+  evaluatedConfig: number;
+  capturedContexts?: number;
+};
 
 export type ReporterResponse = {
   success: boolean;
@@ -26,9 +40,9 @@ export type ReporterResponse = {
 };
 
 export type EventReporterPayload = {
-  discreteEvents: DiscreteEventList;
-  aggregatedEvents: AggregatedEventList;
-  droppedEvents?: DroppedEvents;
+  discreteEvents: TelemetryDiscreteEvents;
+  aggregatedEvents: TelemetryAggregatedEvents;
+  droppedEvents: TelemetryDroppedEvents;
   context?: ConfigDirectorContext | undefined;
 };
 

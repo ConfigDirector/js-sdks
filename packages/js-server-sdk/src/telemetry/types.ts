@@ -1,4 +1,8 @@
-import type { DiscreteEventList, AggregatedEventList, DroppedEvents } from "@shared/telemetry/types";
+import type {
+  TelemetryAggregatedEvents,
+  TelemetryDiscreteEvents,
+  TelemetryDroppedEvents,
+} from "@shared/telemetry/types";
 import type { ConfigDirectorContext, ConfigType, ConfigValueType, EvaluationReason } from "../types";
 import type { TelemetryEventCollectorOptions } from "@shared/telemetry/TelemetryEventCollector";
 import type { InvalidKindRecording } from "@shared/telemetry/InvalidContextSubmissions";
@@ -17,9 +21,9 @@ export type EventReport = {
     appName?: string;
     appVersion?: string;
   },
-  discreteEvents: DiscreteEventList;
-  aggregatedEvents: AggregatedEventList;
-  droppedEvents?: DroppedEvents;
+  discreteEvents: TelemetryDiscreteEvents;
+  aggregatedEvents: TelemetryAggregatedEvents;
+  droppedEvents: TelemetryDroppedEvents;
 };
 
 export interface ServerTelemetryClient {

@@ -1,5 +1,5 @@
 import type { ConfigType, ConfigValueType } from "../types";
-import type { ValueIdGenerator, DroppedEvents } from "./types";
+import type { ValueIdGenerator, TelemetryDroppedEvents } from "./types";
 
 const CONFIG_VALUE_MAX_LENGTH = 500;
 
@@ -70,7 +70,7 @@ const djb2 = (bytes: Uint8Array): number => {
   return hash;
 };
 
-export const isEventListEmpty = <T extends Record<string | symbol, any[]>>(eventList: T): boolean => {
+export const isEventListEmpty = <T extends Record<string, unknown[] | undefined>>(eventList: T): boolean => {
   const keys = Object.keys(eventList);
   if (keys.length == 0) {
     return true;
@@ -85,20 +85,5 @@ export const isEventListEmpty = <T extends Record<string | symbol, any[]>>(event
   return true;
 };
 
-export const isDroppedEventsEmpty = (droppedEvents?: DroppedEvents): boolean => {
-  if (!droppedEvents) {
-    return true;
-  }
-  const keys = Object.keys(droppedEvents);
-  if (keys.length == 0) {
-    return true;
-  }
-
-  for (const key of keys) {
-    if ((droppedEvents[key] ?? 0) > 0) {
-      return false;
-    }
-  }
-
-  return true;
-};
+export const isDroppedEventsEmpty = (droppedEvents: TelemetryDroppedEvents): boolean =>
+  Object.values(droppedEvents).every((count) => (count ?? 0) === 0);

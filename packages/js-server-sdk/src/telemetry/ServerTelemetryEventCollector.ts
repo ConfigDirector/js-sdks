@@ -18,6 +18,7 @@ import {
   type InvalidKindRecording,
 } from "@shared/telemetry/InvalidContextSubmissions";
 import { reportedContextOf } from "@shared/telemetry/reported-context";
+import { firstSizeLimitPassedBy } from "@shared/context-size-limits";
 
 const DEFAULT_CONTEXTS_LIMIT = 1_000;
 
@@ -47,7 +48,13 @@ export class ServerTelemetryEventCollector
     const context = payload.context ?? undefined;
     const { contextKind, contextIdentifier: contextId } = reportedContextOf(context);
     if (contextId) {
-      this.contexts.set(`${contextKind}:${contextId}`, { ...context, kind: contextKind });
+      const capturedContext = { ...context, kind: contextKind };
+      const passedSizeLimit = firstSizeLimitPassedBy(capturedContext);
+      if (passedSizeLimit === undefined) {
+        this.contexts.set(`${contextKind}:${contextId}`, capturedContext);
+      } else {
+        this.invalidContextSubmissions.recordOverSizeLimit(passedSizeLimit);
+      }
     }
     const event = {
       ...payload.evaluation,

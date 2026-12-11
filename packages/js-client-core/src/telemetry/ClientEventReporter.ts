@@ -1,23 +1,19 @@
 import { isDroppedEventsEmpty, isEventListEmpty } from "@shared/telemetry/utils";
 import type {
   ClientSession,
-  ConfigDirectorContext,
   ConfigDirectorLogger,
   ConfigDirectorMetaContext,
   IdentifyingSdkOptions,
 } from "../types";
-import type {
-  AggregatedEventList,
-  DiscreteEventList,
-  DroppedEvents,
-  EventReport,
-  EventReporter,
-  ReporterResponse,
-} from "./types";
+import type { EventReport, EventReporter, EventReporterPayload, ReporterResponse } from "./types";
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
 import { isFetchErrorFatal } from "../errors";
 import type { UrlFactory, UrlLike } from "@shared/url";
 import { utf8ByteLength } from "@shared/utf8-byte-length";
+import {
+  TELEMETRY_REPORT_SIZE_LIMIT_BYTES,
+  boundTelemetryReport,
+} from "@shared/telemetry/telemetry-report-size-limit";
 
 const KEEPALIVE_QUOTA_BYTES = 64 * 1_024;
 const LARGEST_BODY_SENT_WITH_KEEPALIVE_BYTES = KEEPALIVE_QUOTA_BYTES / 2;
@@ -56,12 +52,7 @@ export class ClientEventReporter implements EventReporter {
     discreteEvents,
     aggregatedEvents,
     droppedEvents,
-  }: {
-    context?: ConfigDirectorContext | undefined;
-    discreteEvents: DiscreteEventList;
-    aggregatedEvents: AggregatedEventList;
-    droppedEvents?: DroppedEvents;
-  }): Promise<ReporterResponse> {
+  }: EventReporterPayload): Promise<ReporterResponse> {
     if (!this.executeRequests) {
       return { success: false, fatalError: true };
     }
@@ -102,7 +93,7 @@ export class ClientEventReporter implements EventReporter {
 
   private async sendReport(eventReport: EventReport): Promise<ReporterResponse> {
     try {
-      const body = JSON.stringify(eventReport);
+      const body = this.boundedBodyOf(eventReport);
       const response = await fetchWithTimeout(
         5_000,
         this.url,
@@ -129,6 +120,19 @@ export class ClientEventReporter implements EventReporter {
       const isFatal = isFetchErrorFatal(error);
       this.logger.warn(`[EventReporter] Error attempting to send telemetry data: ${error}`, { error });
       return { success: false, fatalError: isFatal };
+    }
+  }
+
+  private boundedBodyOf(eventReport: EventReport): string {
+    const bounded = boundTelemetryReport(eventReport);
+    switch (bounded.outcome) {
+      case "whole":
+        return bounded.body;
+      case "entries-left-out":
+        this.logger.warn(
+          `[EventReporter] The telemetry report reached the telemetry report size limit of ${TELEMETRY_REPORT_SIZE_LIMIT_BYTES} bytes. ${bounded.evaluationsLeftOut} evaluations were not reported.`,
+        );
+        return bounded.body;
     }
   }
 

@@ -271,6 +271,83 @@ describe("ClientTelemetryEventCollector", () => {
     });
   });
 
+  describe("telemetry report size limit", () => {
+    let fetchSpy: MockInstance<typeof fetch>;
+
+    beforeEach(() => {
+      fetchSpy = vi.spyOn(globalThis, "fetch");
+    });
+
+    afterEach(() => {
+      fetchSpy.mockRestore();
+    });
+
+    const largestValue = "あ".repeat(500);
+    const largestDetails = { note: "d".repeat(1_024 - '{"note":""}'.length) };
+
+    const largestEvaluationOf = (index: number): EvaluatedConfigEvent<TelemetryValue> => ({
+      ...baseEvent,
+      key: `config-${index}`,
+      defaultValue: { value: largestValue },
+      evaluatedValue: { value: largestValue },
+    });
+
+    const largestTrackedEventOf = (index: number) => ({
+      outcome: "admitted" as const,
+      entry: {
+        name: `checkout-${index}`,
+        details: largestDetails,
+        happenedAt: "2026-12-11T10:00:05.000Z",
+      },
+      warnings: [],
+    });
+
+    const bodiesOfTheReportsSent = () => fetchSpy.mock.calls.map(([, init]) => (init as RequestInit).body as string);
+
+    const untilARequestIsReceived = () =>
+      vi.waitFor(
+        async () => {
+          if (!(await commands.mswWasRequestReceived())) throw new Error("Request not yet received");
+        },
+        { timeout: 10_000 },
+      );
+
+    test("sends a body of at most 10,485,760 bytes when the queue is full of the largest entries at event queue limit 100,000, keeping every tracked event and counting what was left out", async () => {
+      const capturingLogger = createCapturingLogger();
+      collector = createCollector({ logger: capturingLogger, evaluationQueueLimit: 100_000 });
+      for (let index = 0; index < 1_000; index++) {
+        collector.trackedEvent(largestTrackedEventOf(index));
+      }
+      for (let index = 0; index < 100_000; index++) {
+        collector.evaluatedConfig(largestEvaluationOf(index));
+      }
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await untilARequestIsReceived();
+
+      const bodies = bodiesOfTheReportsSent();
+      expect(bodies).toHaveLength(1);
+      const body = bodies.join("");
+      const bodyBytes = new TextEncoder().encode(body).byteLength;
+      expect(bodyBytes).toBeLessThanOrEqual(10_485_760);
+      expect(bodyBytes).toBeGreaterThan(10_000_000);
+      const payload = JSON.parse(body) as EventReport;
+      expect(payload.discreteEvents.trackedEvents).toHaveLength(1_000);
+      expect(payload.discreteEvents.trackedEvents[999]?.details).toEqual(largestDetails);
+      const evaluationsSent = payload.aggregatedEvents.evaluatedConfig.length;
+      expect(evaluationsSent).toBeGreaterThan(0);
+      expect(payload.aggregatedEvents.evaluatedConfig[evaluationsSent - 1]?.event.key).toBe(
+        `config-${evaluationsSent - 1}`,
+      );
+      expect(payload.droppedEvents).toEqual({ evaluatedConfig: 100_000 - evaluationsSent });
+      expect(capturingLogger.warn.mock.calls).toEqual([
+        [
+          `[EventReporter] The telemetry report reached the telemetry report size limit of 10485760 bytes. ${100_000 - evaluationsSent} evaluations were not reported.`,
+        ],
+      ]);
+    });
+  });
+
   describe("context", () => {
     test("includes the context in the payload after updateContext", async () => {
       collector = createCollector();

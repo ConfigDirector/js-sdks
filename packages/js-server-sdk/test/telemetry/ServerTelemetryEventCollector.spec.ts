@@ -357,6 +357,206 @@ describe("ServerTelemetryEventCollector", () => {
     });
   });
 
+  describe("captured contexts over the context size limits", () => {
+    const traitsOfJsonBytes = (bytes: number) => ({ note: "a".repeat(bytes - '{"note":""}'.length) });
+
+    const invalidContextEntryOf = (reason: string, count: number) => ({
+      startTime: expect.any(String),
+      endTime: expect.any(String),
+      count,
+      event: { reason },
+    });
+
+    test("captures a context at the identifier, name and traits limits whole", async () => {
+      const collector = createCollector();
+      const context = { id: "i".repeat(256), name: "n".repeat(256), traits: traitsOfJsonBytes(65_536) };
+      collector.evaluatedConfig({ ...basePayload, context });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const payload = capturedPayloads[0];
+      expect(payload.discreteEvents.capturedContexts).toEqual([{ ...context, kind: "user" }]);
+      expect(payload.aggregatedEvents.invalidContext).toEqual([]);
+    });
+
+    test("leaves a context with an identifier of 257 characters out, records identifier-too-long once per evaluation and keeps the evaluations", async () => {
+      const collector = createCollector();
+      const id = "i".repeat(257);
+      collector.evaluatedConfig({ ...basePayload, context: { id } });
+      collector.evaluatedConfig({ ...basePayload, context: { id } });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const payload = capturedPayloads[0];
+      expect(payload.discreteEvents.capturedContexts).toEqual([]);
+      expect(payload.droppedEvents.capturedContexts).toBe(0);
+      expect(payload.aggregatedEvents.invalidContext).toEqual([invalidContextEntryOf("identifier-too-long", 2)]);
+      expect(payload.aggregatedEvents.evaluatedConfig).toEqual([
+        expect.objectContaining({ count: 2, event: expect.objectContaining({ contextId: id, contextKind: "user" }) }),
+      ]);
+    });
+
+    test("leaves a context with a name of 257 characters out and records name-too-long", async () => {
+      const collector = createCollector();
+      collector.evaluatedConfig({ ...basePayload, context: { id: "42", name: "n".repeat(257) } });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const payload = capturedPayloads[0];
+      expect(payload.discreteEvents.capturedContexts).toEqual([]);
+      expect(payload.aggregatedEvents.invalidContext).toEqual([invalidContextEntryOf("name-too-long", 1)]);
+      expect(payload.aggregatedEvents.evaluatedConfig[0].event.contextId).toBe("42");
+    });
+
+    test("leaves a context with traits of 65,537 bytes of JSON out and records traits-too-large", async () => {
+      const collector = createCollector();
+      collector.evaluatedConfig({ ...basePayload, context: { id: "42", traits: traitsOfJsonBytes(65_537) } });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const payload = capturedPayloads[0];
+      expect(payload.discreteEvents.capturedContexts).toEqual([]);
+      expect(payload.aggregatedEvents.invalidContext).toEqual([invalidContextEntryOf("traits-too-large", 1)]);
+      expect(payload.aggregatedEvents.evaluatedConfig[0].event.contextId).toBe("42");
+    });
+
+    test("records identifier-too-long for a context over the identifier and the traits limits", async () => {
+      const collector = createCollector();
+      collector.evaluatedConfig({
+        ...basePayload,
+        context: { id: "i".repeat(257), traits: traitsOfJsonBytes(65_537) },
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(capturedPayloads[0].aggregatedEvents.invalidContext).toEqual([
+        invalidContextEntryOf("identifier-too-long", 1),
+      ]);
+    });
+  });
+
+  describe("telemetry report size limit", () => {
+    const EVALUATION_QUEUE_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000 = 70_000;
+    const CONTEXT_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000 = 30_000;
+    const TRACKED_EVENTS_PER_BATCH = 1_000;
+
+    const largestValue = "あ".repeat(500);
+    const largestTraits = { note: "a".repeat(65_536 - '{"note":""}'.length) };
+    const largestDetails = { note: "d".repeat(1_024 - '{"note":""}'.length) };
+    const identifierOf = (index: number) => String(index).padStart(256, "0");
+
+    const largestEvaluationOf = (index: number) => ({
+      ...baseEvaluation,
+      key: `config-${index}`,
+      defaultValue: largestValue,
+      evaluatedValue: largestValue,
+      evaluatedValueId: undefined,
+    });
+
+    const largestContextOf = (index: number) => ({
+      id: identifierOf(index),
+      name: "n".repeat(256),
+      traits: largestTraits,
+    });
+
+    const largestTrackedEventOf = (index: number) => ({
+      outcome: "admitted" as const,
+      entry: {
+        name: `checkout-${index}`,
+        details: largestDetails,
+        happenedAt: "2026-12-11T10:00:05.000Z",
+      },
+      warnings: [],
+    });
+
+    let bodyBytesSent: number[];
+
+    beforeEach(() => {
+      bodyBytesSent = [];
+      server.use(
+        http.post(TELEMETRY_URL, async ({ request }) => {
+          const body = await request.text();
+          bodyBytesSent.push(Buffer.byteLength(body, "utf8"));
+          capturedPayloads.push(JSON.parse(body));
+          return HttpResponse.json({});
+        }),
+      );
+    });
+
+    test("sends a body of at most 10,485,760 bytes when the queues are full of the largest entries at event queue limit 100,000, keeping every tracked event and counting what was left out", async () => {
+      const warningLogger = { ...createStubbedLogger(), warn: vi.fn() };
+      const collector = createCollector({
+        logger: warningLogger,
+        evaluationQueueLimit: EVALUATION_QUEUE_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000,
+        contextLimit: CONTEXT_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000,
+      });
+      for (let index = 0; index < TRACKED_EVENTS_PER_BATCH; index++) {
+        collector.trackedEvent(largestTrackedEventOf(index));
+      }
+      for (let index = 0; index < CONTEXT_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000; index++) {
+        collector.evaluatedConfig({ context: largestContextOf(index), evaluation: largestEvaluationOf(index) });
+      }
+      for (let index = CONTEXT_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000; index < EVALUATION_QUEUE_LIMIT_AT_EVENT_QUEUE_LIMIT_100_000; index++) {
+        collector.evaluatedConfig({ evaluation: largestEvaluationOf(index) });
+      }
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      while (capturedPayloads.length == 0) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(bodyBytesSent).toEqual([expect.any(Number)]);
+      expect(bodyBytesSent[0]).toBeLessThanOrEqual(10_485_760);
+      expect(bodyBytesSent[0]).toBeGreaterThan(10_000_000);
+      const payload = capturedPayloads[0];
+      expect(payload.discreteEvents.trackedEvents).toHaveLength(1_000);
+      expect(payload.discreteEvents.trackedEvents[999].details).toEqual(largestDetails);
+      expect(payload.discreteEvents.capturedContexts).toEqual([]);
+      const evaluationsSent = payload.aggregatedEvents.evaluatedConfig.length;
+      expect(evaluationsSent).toBeGreaterThan(0);
+      expect(payload.aggregatedEvents.evaluatedConfig[evaluationsSent - 1].event.key).toBe(`config-${evaluationsSent - 1}`);
+      expect(payload.aggregatedEvents.evaluatedConfig[0].event.evaluatedValue).toEqual({ value: largestValue });
+      expect(payload.droppedEvents).toEqual({
+        evaluatedConfig: 70_000 - evaluationsSent,
+        capturedContexts: 30_000,
+      });
+      expect(warningLogger.warn.mock.calls).toEqual([
+        [
+          `[EventReporter] The telemetry report reached the telemetry report size limit of 10485760 bytes. ${70_000 - evaluationsSent} evaluations and 30000 captured contexts were not reported.`,
+        ],
+      ]);
+    }, 30_000);
+
+    test("leaves an aggregated entry out whole and counts the evaluations it stood for", async () => {
+      const warningLogger = { ...createStubbedLogger(), warn: vi.fn() };
+      const collector = createCollector({ logger: warningLogger, evaluationQueueLimit: 70_000, contextLimit: 30_000 });
+      const repeatedEvaluation = largestEvaluationOf(1);
+      for (let index = 0; index < 3_500; index++) {
+        collector.evaluatedConfig({ evaluation: largestEvaluationOf(index) });
+      }
+      for (let index = 0; index < 5; index++) {
+        collector.evaluatedConfig({ evaluation: repeatedEvaluation });
+      }
+      collector.evaluatedConfig({ evaluation: { ...repeatedEvaluation, key: "config-last" } });
+      collector.evaluatedConfig({ evaluation: { ...repeatedEvaluation, key: "config-last" } });
+      collector.evaluatedConfig({ context: { id: "user-a" }, evaluation: { ...repeatedEvaluation, key: "config-a" } });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      while (capturedPayloads.length == 0) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(bodyBytesSent[0]).toBeLessThanOrEqual(10_485_760);
+      const payload = capturedPayloads[0];
+      const keys = payload.aggregatedEvents.evaluatedConfig.map((entry: { event: { key: string } }) => entry.event.key);
+      expect(keys).not.toContain("config-last");
+      expect(keys).not.toContain("config-a");
+      expect(payload.aggregatedEvents.evaluatedConfig[1].count).toBe(6);
+      expect(payload.droppedEvents).toEqual({ evaluatedConfig: 3_508 - keys.length - 5, capturedContexts: 1 });
+      expect(warningLogger.warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("recordInvalidContextKind", () => {
     test("reports invalid context submissions counted by kind sample", async () => {
       vi.setSystemTime(new Date("2026-10-13T10:00:00.000Z"));

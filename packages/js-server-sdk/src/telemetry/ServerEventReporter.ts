@@ -1,4 +1,8 @@
 import { isDroppedEventsEmpty, isEventListEmpty } from "@shared/telemetry/utils";
+import {
+  TELEMETRY_REPORT_SIZE_LIMIT_BYTES,
+  boundTelemetryReport,
+} from "@shared/telemetry/telemetry-report-size-limit";
 import type { ConfigDirectorLogger, ConfigDirectorMetaContext, IdentifyingSdkOptions } from "../types";
 import type { EventReport, EventReporter, EventReporterPayload, ReporterResponse } from "./types";
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
@@ -77,7 +81,7 @@ export class ServerEventReporter implements EventReporter {
         this.url,
         {
           method: "POST",
-          body: JSON.stringify(eventReport),
+          body: this.boundedBodyOf(eventReport),
         },
         this.logger,
       );
@@ -96,6 +100,19 @@ export class ServerEventReporter implements EventReporter {
     } catch (error) {
       this.logger.warn(`[EventReporter] Error attempting to send telemetry data: ${error}`, { error });
       return { success: false, fatalError: false };
+    }
+  }
+
+  private boundedBodyOf(eventReport: EventReport): string {
+    const bounded = boundTelemetryReport(eventReport);
+    switch (bounded.outcome) {
+      case "whole":
+        return bounded.body;
+      case "entries-left-out":
+        this.logger.warn(
+          `[EventReporter] The telemetry report reached the telemetry report size limit of ${TELEMETRY_REPORT_SIZE_LIMIT_BYTES} bytes. ${bounded.evaluationsLeftOut} evaluations and ${bounded.capturedContextsLeftOut} captured contexts were not reported.`,
+        );
+        return bounded.body;
     }
   }
 
