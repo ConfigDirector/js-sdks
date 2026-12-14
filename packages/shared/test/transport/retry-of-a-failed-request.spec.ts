@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   isRejectionStatus,
+  retryOfAFailedPoll,
   retryOfAFailedRequest,
   waitInWords,
 } from "../../src/transport/retry-of-a-failed-request";
@@ -204,6 +205,116 @@ describe("the wait after another failure", () => {
   });
 });
 
+describe("the wait after a failed poll", () => {
+  test("the second rejected poll in a row waits out the rejection wait when it is longer than the polling interval", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 1,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry).toMatchObject({ waitMilliseconds: 60_000 });
+  });
+
+  test("a rejected poll waits out the polling interval when it is longer than the rejection wait", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 0,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_LONGEST_WAIT,
+      pollingIntervalMilliseconds: 300_000,
+    });
+
+    expect(retry).toMatchObject({ waitMilliseconds: 300_000 });
+  });
+
+  test("the seventh rejected poll in a row waits up to 60 minutes", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 6,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_LONGEST_WAIT,
+      pollingIntervalMilliseconds: 300_000,
+    });
+
+    expect(retry).toMatchObject({ waitMilliseconds: 3_599_999 });
+  });
+
+  test("a rejected poll adds one to the rejections in a row", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 2,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.rejectionsInARow).toBe(3);
+  });
+
+  test("the first rejected poll of a run is reported in full", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 0,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.kind).toBe("rejection-reported-in-full");
+  });
+
+  test("a later rejected poll of a run is logged as a warning", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 1,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.kind).toBe("rejection-logged-as-a-warning");
+  });
+
+  test("a later rejected poll the application asked for is reported in full", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: true,
+      rejectionsInARowBefore: 1,
+      applicationAskedForThePoll: true,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.kind).toBe("rejection-reported-in-full");
+  });
+
+  test("a poll that failed without being rejected is another failure", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: false,
+      rejectionsInARowBefore: 0,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.kind).toBe("another-failure");
+  });
+
+  test("a poll that failed without being rejected leaves the rejections in a row as they were", () => {
+    const retry = retryOfAFailedPoll({
+      pollRejected: false,
+      rejectionsInARowBefore: 3,
+      applicationAskedForThePoll: false,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+      pollingIntervalMilliseconds: 30_000,
+    });
+
+    expect(retry.rejectionsInARow).toBe(3);
+  });
+});
+
 describe("waitInWords", () => {
   test("names a wait under a minute in whole seconds", () => {
     expect(waitInWords(43_200)).toBe("43 seconds");
@@ -211,6 +322,10 @@ describe("waitInWords", () => {
 
   test("names a wait of one second in the singular", () => {
     expect(waitInWords(1_000)).toBe("1 second");
+  });
+
+  test("names a wait that rounds up to sixty seconds as a minute", () => {
+    expect(waitInWords(59_999)).toBe("1 minute");
   });
 
   test("names a wait of a minute in the singular", () => {

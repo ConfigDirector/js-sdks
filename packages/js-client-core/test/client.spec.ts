@@ -2634,6 +2634,175 @@ describe("ConfigDirectorClient", () => {
     });
   });
 
+  describe("a rejected poll (connection.mode: 'polling')", () => {
+    const configSetAfterRecovery = full({
+      "my-config": {
+        id: "00000000-0000-0000-0000-000000000001",
+        key: "my-config",
+        type: "string",
+        value: "recovered",
+      },
+    });
+    const polling = { mode: "polling" as const, pollingInterval: 30 };
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+      vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test("serves the new values once a poll is accepted after its client SDK key was rejected", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      const readyAfterTheRejection = client.isReady;
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      await vi.advanceTimersByTimeAsync(59_999);
+
+      await waitOnTheRealClock(() => expect(client.getValue("my-config", "default")).toBe("recovered"));
+      expect(readyAfterTheRejection).toBe(false);
+      expect(client.isReady).toBe(true);
+    });
+
+    test("sends no poll before a rejection wait longer than its polling interval is over", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      await vi.advanceTimersByTimeAsync(59_998);
+      await sleepOnTheRealClock();
+
+      expect(await commands.mswWasRequestReceived()).toBe(false);
+    });
+
+    test("emits connectionError once for a run of rejected polls", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: polling });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(59_999);
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(1));
+
+      expect(events.map((event) => event.error.message)).toEqual([
+        "Connection failed with status: 401 ({}). The client will try again in 1 minute.",
+      ]);
+    });
+
+    test("logs one warning naming the next wait for a later rejected poll of the run", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: polling });
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(59_999);
+
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(1));
+      expect(capturingLogger.warn).toHaveBeenCalledWith(
+        "[PollingTransport] Connection failed with status: 401 ({}) again. The client will try again in 2 minutes.",
+      );
+    });
+
+    test("emits connectionError when a poll is rejected after an accepted one", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: full() });
+      client = createClient("sdk-key", { logger, connection: polling });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await waitOnTheRealClock(() => expect(events).toHaveLength(1));
+    });
+
+    test("sends a request at once when the context is updated during the wait", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      await client.updateContext({ id: "user-1" });
+
+      expect(await commands.mswGetPayloads()).toHaveLength(1);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("sends a request at once when initialize is called again during the wait", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      await client.initialize();
+
+      expect(await commands.mswGetPayloads()).toHaveLength(1);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("sends a request at once when the network is resumed during the wait", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      client.pauseNetwork();
+      await client.resumeNetwork();
+
+      expect(await commands.mswGetPayloads()).toHaveLength(1);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("reports in full a rejected context update during the wait", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+      await client.initialize();
+
+      await client.updateContext({ id: "user-1" });
+
+      expect(events.map((event) => event.error.message)).toEqual([
+        "Connection failed with status: 401 ({}). The client will try again in 1 minute.",
+        "Connection failed with status: 401 ({}). The client will try again in 2 minutes.",
+      ]);
+    });
+
+    test("sends no poll while the network is paused", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+
+      client.pauseNetwork();
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      await sleepOnTheRealClock();
+
+      expect(await commands.mswWasRequestReceived()).toBe(false);
+    });
+
+    test("polls on its interval again once a poll is accepted", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
+      client = createClient("sdk-key", { logger, connection: polling });
+      await client.initialize();
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: configSetAfterRecovery });
+      await vi.advanceTimersByTimeAsync(59_999);
+      await waitOnTheRealClock(() => expect(client.isReady).toBe(true));
+
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await waitOnTheRealClock(async () => expect(await commands.mswGetPayloads()).toHaveLength(2));
+    });
+  });
+
   describe("PollingTransport (connection.mode: 'polling')", () => {
     beforeAll(() => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -3029,22 +3198,6 @@ describe("ConfigDirectorClient", () => {
       await commands.mswUseHandlers({ url: POLL_URL, responseBody: full() });
       await vi.advanceTimersByTimeAsync(120_000);
       await sleep(100); // real-time settle for any I/O that may still be in flight
-      expect(await commands.mswWasRequestReceived()).toBe(false);
-    });
-
-    test("does not retry after a fatal 4xx response on initialize", async () => {
-      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
-
-      client = createClient("sdk-key", { logger, connection: { mode: "polling", pollingInterval: 60 } });
-      await client.initialize();
-
-      // Reset tracking, then verify neither updateContext nor the polling timer retries
-      await commands.mswUseHandlers({ url: POLL_URL, status: 401 });
-      await client.updateContext({ id: "user-1", name: "Alice", traits: {} });
-      await vi.advanceTimersByTimeAsync(180_000); // advance past multiple polling intervals
-      await sleep(100); // real-time settle
-
-      expect(client.isReady).toBe(false);
       expect(await commands.mswWasRequestReceived()).toBe(false);
     });
 

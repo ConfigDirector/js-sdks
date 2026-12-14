@@ -1386,7 +1386,7 @@ describe("ConfigDirectorClient", () => {
       expect(client.isReady).toBe(false);
     });
 
-    test("emits connectionError when polling hits an unrecoverable error", async () => {
+    test("emits connectionError when a poll is rejected after an accepted one", async () => {
       let callCount = 0;
       server.use(
         http.post(POLLING_URL, () => {
@@ -1421,6 +1421,98 @@ describe("ConfigDirectorClient", () => {
       expect(events).toHaveLength(1);
       expect(events[0].error).toBeInstanceOf(Error);
       expect(events[0].error.message).toMatch(/401/);
+      client.dispose();
+    });
+
+    describe("a polling client whose first two polls are rejected", () => {
+      let polls = 0;
+      let client: ReturnType<typeof createClient>;
+
+      beforeEach(async () => {
+        vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
+        polls = 0;
+        server.use(
+          http.post(POLLING_URL, () => {
+            polls++;
+            if (polls <= 2) {
+              return HttpResponse.text("Not Found", { status: 404 });
+            }
+            return HttpResponse.json({
+              environmentId: "10000000-0000-0000-0000-000000000000",
+              projectId: "20000000-0000-0000-0000-000000000000",
+              kind: "full",
+              configs: { "my-config": serverConfig("my-config", "string", "recovered") },
+              timestamp: "2024-01-01T00:00:00.000Z",
+            });
+          }),
+          http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+        );
+        vi.useFakeTimers();
+        client = createClient("sdk-key", {
+          logger,
+          connection: { mode: "polling", pollingInterval: 60 },
+        });
+        await client.initialize();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      afterEach(() => {
+        client.dispose();
+      });
+
+      test("sends no third poll before the rejection wait, longer than its interval, is over", async () => {
+        await vi.advanceTimersByTimeAsync(119_998);
+
+        expect(polls).toBe(2);
+      });
+
+      test("sends the third poll when the rejection wait is over", async () => {
+        await vi.advanceTimersByTimeAsync(119_999);
+
+        expect(polls).toBe(3);
+      });
+
+      test("is ready once the third poll is accepted", async () => {
+        await vi.advanceTimersByTimeAsync(119_999);
+
+        expect(client.isReady).toBe(true);
+      });
+
+      test("serves the values of the accepted poll", async () => {
+        await vi.advanceTimersByTimeAsync(119_999);
+
+        expect(client.getValue("my-config", "default")).toBe("recovered");
+      });
+    });
+
+    test("polls at once when initialize is called again after a rejected poll", async () => {
+      let callCount = 0;
+      server.use(
+        http.post(POLLING_URL, () => {
+          callCount++;
+          if (callCount === 1) {
+            return HttpResponse.text("Not Found", { status: 404 });
+          }
+          return HttpResponse.json({
+            environmentId: "10000000-0000-0000-0000-000000000000",
+            projectId: "20000000-0000-0000-0000-000000000000",
+            kind: "full",
+            configs: { "my-config": serverConfig("my-config", "string", "recovered") },
+            timestamp: "2024-01-01T00:00:00.000Z",
+          });
+        }),
+        http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+      );
+      const client = createClient("sdk-key", {
+        logger,
+        connection: { mode: "polling", pollingInterval: 60 },
+      });
+      await client.initialize();
+
+      await client.initialize();
+
+      expect(callCount).toBe(2);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
       client.dispose();
     });
 

@@ -5,6 +5,7 @@ import type {
   TransportOptions,
 } from "./types";
 import { AbstractPollingTransport } from "@shared/transport/AbstractPollingTransport";
+import type { ConfigDirectorConnectionError } from "@shared/errors";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
@@ -12,7 +13,7 @@ import { SERVER_DEFAULT_POLLING_INTERVAL_SECONDS } from "@shared/constants";
 
 export class PollingTransport extends AbstractPollingTransport implements Transport {
   protected pollingIntervalSeconds: number;
-  private logger: ConfigDirectorLogger;
+  protected logger: ConfigDirectorLogger;
   private eventEmitter = new EventEmitter();
   private url: URL;
   private lastUpdateTimestamp: string | undefined;
@@ -27,22 +28,8 @@ export class PollingTransport extends AbstractPollingTransport implements Transp
   }
 
   public async connect(timeout: number): Promise<this> {
-    this.clearPollingInterval();
-
-    try {
-      await this.fetchConfigs(timeout);
-    } finally {
-      // A transient failure on the first fetch must not leave the SDK without a
-      // connection, so polling is scheduled either way. An unrecoverable failure has
-      // already closed the transport and must not be retried.
-      if (!this.fatalError) {
-        this.schedulePollingInterval(() => {
-          void this.fetchConfigs(timeout).catch((error) => {
-            this.logger.error("[PollingTransport] Error during polling:", error);
-          });
-        });
-      }
-    }
+    const connection = this.beginConnection();
+    await this.pollAtOnceThenOnSchedule(connection, () => this.fetchConfigs(timeout));
 
     return this;
   }
@@ -51,47 +38,33 @@ export class PollingTransport extends AbstractPollingTransport implements Transp
     return this._sessionId;
   }
 
+  protected emitConnectionError(error: ConfigDirectorConnectionError) {
+    this.eventEmitter.emit("connectionError", error);
+  }
+
   private async fetchConfigs(timeout: number) {
-    if (this.fatalError) {
-      this.logger.warn(
-        "[PollingTransport] There was a prior unrecoverable error. Ignoring attempt to reconnect.",
-      );
-      return;
-    }
+    const response = await fetchWithTimeout(
+      timeout,
+      this.url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          metaContext: this.options.metaContext,
+          serverSdkKey: this.options.serverSdkKey,
+          lastUpdateTimestamp: this.lastUpdateTimestamp,
+          sessionId: this._sessionId,
+        }),
+      },
+      this.logger,
+    );
 
-    try {
-      const response = await fetchWithTimeout(
-        timeout,
-        this.url,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            metaContext: this.options.metaContext,
-            serverSdkKey: this.options.serverSdkKey,
-            lastUpdateTimestamp: this.lastUpdateTimestamp,
-            sessionId: this._sessionId,
-          }),
-        },
-        this.logger,
-      );
+    await this.throwUnlessOk(response);
 
-      await this.handleNonOkResponse(response);
-
-      if (response.status === 200) {
-        const json = JSON.parse(await response.text());
-        this.lastUpdateTimestamp = json.timestamp;
-        this.eventEmitter.emit("configBundleReceived", json);
-      }
-    } catch (fetchError) {
-      try {
-        this.handleFetchError(fetchError);
-      } catch (handledError) {
-        if (this.fatalError) {
-          this.eventEmitter.emit("connectionError", handledError);
-        }
-        throw handledError;
-      }
+    if (response.status === 200) {
+      const json = JSON.parse(await response.text());
+      this.lastUpdateTimestamp = json.timestamp;
+      this.eventEmitter.emit("configBundleReceived", json);
     }
   }
 

@@ -218,10 +218,10 @@ export interface ConfigDirectorClient {
    *
    * If the connection fails or is interrupted with a transient error (network error,
    * internal server error, etc) the client will continue to attempt to connect. If ConfigDirector
-   * rejects a streaming connection (a 4xx answer other than 429, like a 401 for an SDK key it does
-   * not accept), an error is logged to the console or the provided logger and the client keeps
-   * retrying with longer waits, from about a minute up to an hour. Without streaming, such an
-   * answer stops the client from connecting again.
+   * rejects a streaming connection or a poll (a 4xx answer other than 429, like a 401 for an SDK key
+   * it does not accept), an error is logged to the console or the provided logger and the client
+   * keeps retrying with longer waits, from about a minute up to an hour. In polling mode the next
+   * poll waits the longer of the polling interval and that wait.
    */
   initialize(): Promise<void>;
 

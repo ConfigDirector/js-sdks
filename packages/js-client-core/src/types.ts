@@ -257,10 +257,10 @@ export interface ConfigDirectorClient extends EventProvider<ClientEvents> {
    *
    * If the connection fails or is interrupted with a transient error (network error,
    * internal server error, etc) the client will continue to attempt to connect. If ConfigDirector
-   * rejects a streaming connection (a 4xx answer other than 429, like a 401 for an SDK key it does
-   * not accept), an error is logged to the console or the provided logger and the client keeps
-   * retrying with longer waits, from about a minute up to an hour. Without streaming, such an
-   * answer stops the client from connecting again.
+   * rejects a streaming connection or a poll (a 4xx answer other than 429, like a 401 for an SDK key
+   * it does not accept), an error is logged to the console or the provided logger and the client
+   * keeps retrying with longer waits, from about a minute up to an hour. In polling mode the next
+   * poll waits the longer of the polling interval and that wait.
    *
    * A context whose {@link ConfigDirectorContext.kind} is invalid is ignored as a whole: an error is
    * logged, and the client connects as if no context had been provided.
@@ -305,7 +305,7 @@ export interface ConfigDirectorClient extends EventProvider<ClientEvents> {
    * it is `false`. It becomes `true` when `initialize` is called on a client that has never received a
    * payload, stays `true` through timeouts and retries, and becomes `false` when the first payload
    * arrives, when ConfigDirector rejects the connection (a 4xx answer other than 429, such as a 401
-   * for an SDK key it does not accept), or on `close`. After a rejected streaming connection the
+   * for an SDK key it does not accept), or on `close`. After a rejected connection or poll the
    * client keeps retrying while this stays `false`. `updateContext` and `resumeNetwork` never set
    * it, and once a payload has been received it is never `true` again.
    */

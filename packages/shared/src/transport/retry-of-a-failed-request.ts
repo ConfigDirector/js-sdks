@@ -1,14 +1,21 @@
 const MILLISECONDS_PER_SECOND = 1_000;
 const MILLISECONDS_PER_MINUTE = 60_000;
+const SECONDS_PER_MINUTE = 60;
 const DOUBLING_REJECTION_STEPS_MINUTES = [1, 2, 4, 8, 16, 32];
 const LONGEST_REJECTION_STEP_MINUTES = 60;
 const LARGEST_RECONNECT_STEP_EXPONENT = 9;
 
-type RetryOfAFailedRequest = {
-  kind: "rejection-reported-in-full" | "rejection-logged-as-a-warning" | "another-failure";
+type RetryOfARejectedRequest = {
+  kind: "rejection-reported-in-full" | "rejection-logged-as-a-warning";
   rejectionsInARow: number;
   waitMilliseconds: number;
 };
+
+type RetryOfAFailedRequest =
+  | RetryOfARejectedRequest
+  | { kind: "another-failure"; rejectionsInARow: number; waitMilliseconds: number };
+
+type RetryOfAFailedPoll = RetryOfARejectedRequest | { kind: "another-failure"; rejectionsInARow: number };
 
 type FailedRequest = {
   requestRejected: boolean;
@@ -16,6 +23,14 @@ type FailedRequest = {
   failedAttemptsInARow: number;
   applicationAskedForTheRequest: boolean;
   randomFraction: number;
+};
+
+type FailedPoll = {
+  pollRejected: boolean;
+  rejectionsInARowBefore: number;
+  applicationAskedForThePoll: boolean;
+  randomFraction: number;
+  pollingIntervalMilliseconds: number;
 };
 
 export const isRejectionStatus = (status: number | undefined): boolean => {
@@ -34,24 +49,50 @@ export const retryOfAFailedRequest = (failedRequest: FailedRequest): RetryOfAFai
     };
   }
 
-  const rejectionsInARow = failedRequest.rejectionsInARowBefore + 1;
-  const firstRejectionOfTheRun = failedRequest.rejectionsInARowBefore === 0;
-  const reportedInFull = firstRejectionOfTheRun || failedRequest.applicationAskedForTheRequest;
+  return retryOfARejectedRequest(
+    failedRequest.rejectionsInARowBefore,
+    failedRequest.applicationAskedForTheRequest,
+    failedRequest.randomFraction,
+  );
+};
+
+export const retryOfAFailedPoll = (failedPoll: FailedPoll): RetryOfAFailedPoll => {
+  if (!failedPoll.pollRejected) {
+    return { kind: "another-failure", rejectionsInARow: failedPoll.rejectionsInARowBefore };
+  }
+
+  const retry = retryOfARejectedRequest(
+    failedPoll.rejectionsInARowBefore,
+    failedPoll.applicationAskedForThePoll,
+    failedPoll.randomFraction,
+  );
   return {
-    kind: reportedInFull ? "rejection-reported-in-full" : "rejection-logged-as-a-warning",
-    rejectionsInARow,
-    waitMilliseconds: waitSpreadOverStep(
-      rejectionStepMilliseconds(rejectionsInARow),
-      failedRequest.randomFraction,
-    ),
+    ...retry,
+    waitMilliseconds: Math.max(failedPoll.pollingIntervalMilliseconds, retry.waitMilliseconds),
   };
 };
 
 export const waitInWords = (waitMilliseconds: number): string => {
-  if (waitMilliseconds < MILLISECONDS_PER_MINUTE) {
-    return countInWords(Math.round(waitMilliseconds / MILLISECONDS_PER_SECOND), "second");
+  const wholeSeconds = Math.round(waitMilliseconds / MILLISECONDS_PER_SECOND);
+  if (wholeSeconds < SECONDS_PER_MINUTE) {
+    return countInWords(wholeSeconds, "second");
   }
   return countInWords(Math.round(waitMilliseconds / MILLISECONDS_PER_MINUTE), "minute");
+};
+
+const retryOfARejectedRequest = (
+  rejectionsInARowBefore: number,
+  applicationAskedForTheRequest: boolean,
+  randomFraction: number,
+): RetryOfARejectedRequest => {
+  const rejectionsInARow = rejectionsInARowBefore + 1;
+  const firstRejectionOfTheRun = rejectionsInARowBefore === 0;
+  const reportedInFull = firstRejectionOfTheRun || applicationAskedForTheRequest;
+  return {
+    kind: reportedInFull ? "rejection-reported-in-full" : "rejection-logged-as-a-warning",
+    rejectionsInARow,
+    waitMilliseconds: waitSpreadOverStep(rejectionStepMilliseconds(rejectionsInARow), randomFraction),
+  };
 };
 
 const rejectionStepMilliseconds = (rejectionsInARow: number): number => {
