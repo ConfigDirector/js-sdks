@@ -654,24 +654,6 @@ describe("ServerTelemetryEventCollector", () => {
 
       expect(capturedPayloads[1].aggregatedEvents.invalidContext).toEqual([]);
     });
-
-    test("stops reporting invalid context submissions after a fatal HTTP response", async () => {
-      server.use(http.post(TELEMETRY_URL, () => HttpResponse.json({}, { status: 401 })));
-      const collector = createCollector();
-      collector.recordInvalidContextKind("Tenant");
-      await vi.advanceTimersByTimeAsync(5_000);
-      server.use(
-        http.post(TELEMETRY_URL, async ({ request }) => {
-          capturedPayloads.push(await request.json());
-          return HttpResponse.json({});
-        }),
-      );
-
-      collector.recordInvalidContextKind("Device");
-      await vi.advanceTimersByTimeAsync(35_000);
-
-      expect(capturedPayloads).toHaveLength(0);
-    });
   });
 
   describe("flush interval", () => {
@@ -688,44 +670,304 @@ describe("ServerTelemetryEventCollector", () => {
     });
   });
 
-  describe("fatal error handling", () => {
-    test("stops collecting events after a fatal HTTP response", async () => {
+  describe("a rejected report", () => {
+    const RANDOM_FRACTION_OF_THE_SHORTEST_PAUSE = 0;
+    const INITIAL_FLUSH_DELAY = 5_000;
+    const FLUSH_INTERVAL = 10_000;
+    const SHORTEST_FIRST_PAUSE = 30_000;
+    const ONE_SECOND_INTO_THE_PAUSE = 1_000;
+    let loggedWarnings: ReturnType<typeof vi.fn<(message: string) => void>>;
+
+    const answerReportsInOrder = (statuses: number[]) => {
       server.use(
         http.post(TELEMETRY_URL, async ({ request }) => {
           capturedPayloads.push(await request.json());
-          return HttpResponse.json({}, { status: 401 });
+          const status = statuses[Math.min(capturedPayloads.length - 1, statuses.length - 1)];
+          return HttpResponse.json({}, { status });
         }),
       );
+    };
 
-      const collector = createCollector();
+    const createCollectorFlushingEveryTenSeconds = (options: Record<string, unknown> = {}) =>
+      createCollector({
+        logger: { ...createStubbedLogger(), warn: loggedWarnings },
+        initialFlushIntervalDelay: INITIAL_FLUSH_DELAY,
+        flushIntervalDelay: FLUSH_INTERVAL,
+        ...options,
+      });
+
+    const evaluationOf = (key: string) => ({ evaluation: { ...baseEvaluation, key } });
+
+    const evaluatedKeysOf = (payload: any) =>
+      payload.aggregatedEvents.evaluatedConfig.map((entry: any) => entry.event.key);
+
+    beforeEach(() => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_PAUSE);
+      loggedWarnings = vi.fn<(message: string) => void>();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    test("sends no report during the pause after a 401", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
       collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
 
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(capturedPayloads).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE - 1);
 
-      // Further events should be silently dropped
-      collector.evaluatedConfig({ evaluation: { ...baseEvaluation, key: "config-after-fatal" } });
-      await vi.advanceTimersByTimeAsync(35_000);
       expect(capturedPayloads).toHaveLength(1);
     });
 
-    test("stops collecting events after a 400 response", async () => {
+    test("reports only what was evaluated after the pause ended", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(evaluatedKeysOf(capturedPayloads[1])).toEqual(["evaluated-after-the-pause"]);
+    });
+
+    test("reports no context captured during the pause", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig({ ...basePayload, context: { id: "seen-during-the-pause" } });
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig({ ...basePayload, context: { id: "seen-after-the-pause" } });
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(
+        capturedPayloads[1].discreteEvents.capturedContexts.map((context: any) => context.id),
+      ).toEqual(["seen-after-the-pause"]);
+    });
+
+    test("reports no invalid context kind recorded during the pause", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.recordInvalidContextKind("Tenant");
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(capturedPayloads[1].aggregatedEvents.invalidContext).toEqual([]);
+    });
+
+    test("sends no report for an invalid context kind recorded during the pause", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.recordInvalidContextKind("Tenant");
+
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE + FLUSH_INTERVAL);
+
+      expect(capturedPayloads).toHaveLength(1);
+    });
+
+    test("counts nothing evaluated during the pause as dropped", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds({ evaluationQueueLimit: 1 });
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+      collector.evaluatedConfig(evaluationOf("also-evaluated-during-the-pause"));
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(capturedPayloads[1].droppedEvents.evaluatedConfig).toBe(0);
+    });
+
+    describe("while the rejected report is in flight", () => {
+      let rejectTheReportInFlight: () => void;
+
+      const pauseAfterAnEvaluationDuringTheRejectedReport = async () => {
+        const answered = new Promise<void>((resolve) => {
+          rejectTheReportInFlight = resolve;
+        });
+        server.use(
+          http.post(TELEMETRY_URL, async ({ request }) => {
+            capturedPayloads.push(await request.json());
+            if (capturedPayloads.length > 1) {
+              return HttpResponse.json({});
+            }
+            await answered;
+            return HttpResponse.json({}, { status: 401 });
+          }),
+        );
+        const collector = createCollectorFlushingEveryTenSeconds();
+        collector.evaluatedConfig(basePayload);
+        await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+        collector.evaluatedConfig({
+          context: { id: "seen-while-in-flight" },
+          evaluation: { ...baseEvaluation, key: "evaluated-while-in-flight" },
+        });
+        rejectTheReportInFlight();
+        await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+        return collector;
+      };
+
+      test("reports no evaluation made then", async () => {
+        const collector = await pauseAfterAnEvaluationDuringTheRejectedReport();
+
+        collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+        await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+        expect(evaluatedKeysOf(capturedPayloads[1])).toEqual(["evaluated-after-the-pause"]);
+      });
+
+      test("reports no context captured then", async () => {
+        const collector = await pauseAfterAnEvaluationDuringTheRejectedReport();
+
+        collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+        await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+        expect(capturedPayloads[1].discreteEvents.capturedContexts).toEqual([]);
+      });
+    });
+
+    test("logs one warning naming the status and the pause", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+
+      expect(loggedWarnings.mock.calls).toEqual([
+        [
+          "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 30 seconds.",
+        ],
+      ]);
+    });
+
+    test("pauses after a 404 as it does after a 401", async () => {
+      answerReportsInOrder([404, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+
+      expect(loggedWarnings.mock.calls).toEqual([
+        [
+          "[TelemetryEventCollector] A telemetry report was rejected with status 404. Telemetry is paused for 30 seconds.",
+        ],
+      ]);
+    });
+
+    test("pauses for a minute after a second rejected report in a row", async () => {
+      answerReportsInOrder([401]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(loggedWarnings.mock.calls[1]).toEqual([
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 1 minute.",
+      ]);
+    });
+
+    test("starts with the shortest pause again after an accepted report", async () => {
+      answerReportsInOrder([401, 200, 401]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + SHORTEST_FIRST_PAUSE);
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(loggedWarnings.mock.calls[1]).toEqual([
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 30 seconds.",
+      ]);
+    });
+
+    test("keeps the longer pause for a rejection that follows a 500", async () => {
+      answerReportsInOrder([401, 500, 401]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY + SHORTEST_FIRST_PAUSE);
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(loggedWarnings.mock.calls[1]).toEqual([
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 1 minute.",
+      ]);
+    });
+
+    test("sends no report when it is closed during the pause", async () => {
+      answerReportsInOrder([401, 200]);
+      const collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+      collector.recordInvalidContextKind("Tenant");
+
+      await collector.close();
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE + FLUSH_INTERVAL);
+
+      expect(capturedPayloads).toHaveLength(1);
+    });
+  });
+
+  describe("a report the server could not handle", () => {
+    test("keeps collecting events after a network failure", async () => {
       server.use(
         http.post(TELEMETRY_URL, async ({ request }) => {
           capturedPayloads.push(await request.json());
-          return HttpResponse.json({}, { status: 400 });
+          return capturedPayloads.length === 1 ? HttpResponse.error() : HttpResponse.json({});
         }),
       );
 
       const collector = createCollector();
       collector.evaluatedConfig(basePayload);
-
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(capturedPayloads).toHaveLength(1);
 
-      collector.evaluatedConfig({ evaluation: { ...baseEvaluation, key: "config-after-bad-request" } });
-      await vi.advanceTimersByTimeAsync(35_000);
-      expect(capturedPayloads).toHaveLength(1);
+      collector.evaluatedConfig({ evaluation: { ...baseEvaluation, key: "config-after-network-failure" } });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(capturedPayloads[1].aggregatedEvents.evaluatedConfig[0]).toMatchObject({
+        event: { key: "config-after-network-failure" },
+      });
+    });
+
+    test("keeps collecting events after a 500 response", async () => {
+      server.use(
+        http.post(TELEMETRY_URL, async ({ request }) => {
+          capturedPayloads.push(await request.json());
+          return HttpResponse.json({}, { status: capturedPayloads.length === 1 ? 500 : 200 });
+        }),
+      );
+
+      const collector = createCollector();
+      collector.evaluatedConfig(basePayload);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      collector.evaluatedConfig({ evaluation: { ...baseEvaluation, key: "config-after-server-error" } });
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(capturedPayloads[1].aggregatedEvents.evaluatedConfig[0]).toMatchObject({
+        event: { key: "config-after-server-error" },
+      });
     });
   });
 

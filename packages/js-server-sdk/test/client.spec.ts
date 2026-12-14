@@ -3369,7 +3369,29 @@ describe("ConfigDirectorClient", () => {
         client.dispose();
       });
 
-      test("logs each invalid kind once for the rest of the process after telemetry stops", async () => {
+      test("logs a repeated invalid kind once during a telemetry pause", async () => {
+        vi.spyOn(Math, "random").mockReturnValue(0);
+        server.use(http.post(TELEMETRY_URL, () => new Response(null, { status: 401 })));
+        streaming({ greeting: greetingForContext42 });
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", {
+          logger: errorRecordingLogger(),
+          telemetry: { flushInterval: 10_000 },
+        });
+        await client.initialize();
+        client.getValue("greeting", "in-code default", { id: "42" });
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        client.getValue("greeting", "in-code default", { id: "42", kind: "Tenant" });
+        await vi.advanceTimersByTimeAsync(29_999);
+        client.getValue("greeting", "in-code default", { id: "42", kind: "Tenant" });
+
+        expect(loggedErrors).toEqual([[expect.stringContaining("'Tenant'")]]);
+        client.dispose();
+      });
+
+      test("logs a repeated invalid kind again once the telemetry pause is over", async () => {
+        vi.spyOn(Math, "random").mockReturnValue(0);
         server.use(http.post(TELEMETRY_URL, () => new Response(null, { status: 401 })));
         streaming({ greeting: greetingForContext42 });
         vi.useFakeTimers();
@@ -3379,10 +3401,13 @@ describe("ConfigDirectorClient", () => {
         await vi.advanceTimersByTimeAsync(5_000);
 
         client.getValue("greeting", "in-code default", { id: "42", kind: "Tenant" });
-        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.advanceTimersByTimeAsync(30_000);
         client.getValue("greeting", "in-code default", { id: "42", kind: "Tenant" });
 
-        expect(loggedErrors).toEqual([[expect.stringContaining("'Tenant'")]]);
+        expect(loggedErrors).toEqual([
+          [expect.stringContaining("'Tenant'")],
+          [expect.stringContaining("'Tenant'")],
+        ]);
         client.dispose();
       });
 
@@ -3399,6 +3424,70 @@ describe("ConfigDirectorClient", () => {
 
         expect(loggedErrors).toHaveLength(21);
         expect(loggedErrors[20]).toEqual([expect.not.stringContaining("Kind-")]);
+        client.dispose();
+      });
+    });
+
+    describe("telemetry and the connection", () => {
+      test("emits no connectionError when a telemetry report is rejected", async () => {
+        let telemetryReports = 0;
+        server.use(
+          http.post(TELEMETRY_URL, () => {
+            telemetryReports++;
+            return new Response(null, { status: 401 });
+          }),
+        );
+        streaming({ greeting: greetingForContext42 });
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", { logger });
+        const connectionErrors = vi.fn();
+        client.on("connectionError", connectionErrors);
+        await client.initialize();
+        client.getValue("greeting", "in-code default", { id: "42" });
+
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect({ telemetryReports, connectionErrors: connectionErrors.mock.calls.length }).toEqual({
+          telemetryReports: 1,
+          connectionErrors: 0,
+        });
+        client.dispose();
+      });
+
+      test("stays ready when a telemetry report is rejected", async () => {
+        server.use(http.post(TELEMETRY_URL, () => new Response(null, { status: 401 })));
+        streaming({ greeting: greetingForContext42 });
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", { logger });
+        await client.initialize();
+        client.getValue("greeting", "in-code default", { id: "42" });
+
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(client.isReady).toBe(true);
+        client.dispose();
+      });
+
+      test("reports telemetry after a rejected poll", async () => {
+        let telemetryReports = 0;
+        server.use(
+          http.post(POLLING_URL, () => new Response("Unauthorized", { status: 401 })),
+          http.post(TELEMETRY_URL, () => {
+            telemetryReports++;
+            return new Response(null, { status: 204 });
+          }),
+        );
+        vi.useFakeTimers();
+        const client = createClient("sdk-key", {
+          logger,
+          connection: { mode: "polling", pollingInterval: 60 },
+        });
+        await client.initialize();
+        client.getValue("greeting", "in-code default", { id: "42" });
+
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(telemetryReports).toBe(1);
         client.dispose();
       });
     });

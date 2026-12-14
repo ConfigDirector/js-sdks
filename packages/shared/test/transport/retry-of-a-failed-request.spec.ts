@@ -3,6 +3,7 @@ import {
   isRejectionStatus,
   retryOfAFailedPoll,
   retryOfAFailedRequest,
+  telemetryPauseAfterARejectedReport,
   waitInWords,
 } from "../../src/transport/retry-of-a-failed-request";
 
@@ -312,6 +313,53 @@ describe("the wait after a failed poll", () => {
     });
 
     expect(retry.rejectionsInARow).toBe(3);
+  });
+});
+
+describe("the telemetry pause after a rejected report", () => {
+  test("is at least 30 seconds after the first rejected report", () => {
+    const pause = telemetryPauseAfterARejectedReport({
+      rejectedReportsInARowBefore: 0,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+    });
+
+    expect(pause.pauseMilliseconds).toBe(30_000);
+  });
+
+  test("is under 1 minute after the first rejected report", () => {
+    const pause = telemetryPauseAfterARejectedReport({
+      rejectedReportsInARowBefore: 0,
+      randomFraction: RANDOM_FRACTION_OF_THE_LONGEST_WAIT,
+    });
+
+    expect(pause.pauseMilliseconds).toBe(59_999);
+  });
+
+  test("is at least 2 minutes after the third rejected report in a row", () => {
+    const pause = telemetryPauseAfterARejectedReport({
+      rejectedReportsInARowBefore: 2,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+    });
+
+    expect(pause.pauseMilliseconds).toBe(120_000);
+  });
+
+  test("is under 60 minutes after the twentieth rejected report in a row", () => {
+    const pause = telemetryPauseAfterARejectedReport({
+      rejectedReportsInARowBefore: 19,
+      randomFraction: RANDOM_FRACTION_OF_THE_LONGEST_WAIT,
+    });
+
+    expect(pause.pauseMilliseconds).toBe(3_599_999);
+  });
+
+  test("counts the rejected report in the run", () => {
+    const pause = telemetryPauseAfterARejectedReport({
+      rejectedReportsInARowBefore: 2,
+      randomFraction: RANDOM_FRACTION_OF_THE_SHORTEST_WAIT,
+    });
+
+    expect(pause.rejectedReportsInARow).toBe(3);
   });
 });
 

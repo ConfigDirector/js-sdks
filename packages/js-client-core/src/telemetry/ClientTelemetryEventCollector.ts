@@ -6,7 +6,7 @@ import type {
   EvaluatedConfigEvent,
   InvalidContextEvent,
 } from "@shared/telemetry/telemetry-events";
-import type { AggregatedEvent, EventSnapshotPreprocessor, ReporterResponse } from "./types";
+import type { AggregatedEvent, EventReporterPayload, EventSnapshotPreprocessor } from "./types";
 import { type EventReporter } from "./types";
 import {
   TelemetryEventCollector,
@@ -37,14 +37,13 @@ export class ClientTelemetryEventCollector extends TelemetryEventCollector<
   }
 
   public async updateContext(value: ConfigDirectorContext | undefined) {
-    this.cancelScheduledFlush();
-    await this.flush();
+    await this.flushNowThenOnTheInterval();
     this._context = value;
-    await this.flushAndScheduleNext();
+    await this.flushNowThenOnTheInterval();
   }
 
   public evaluatedConfig(event: EvaluatedConfigEvent<TelemetryValue>): void {
-    if (!this.collectEvents) {
+    if (!this.isCollecting) {
       return;
     }
 
@@ -68,18 +67,19 @@ export class ClientTelemetryEventCollector extends TelemetryEventCollector<
   }
 
   public async forceFlush() {
-    this.cancelScheduledFlush();
-    await this.flushAndScheduleNext();
+    await this.flushNowThenOnTheInterval();
   }
 
-  protected override async flush(): Promise<ReporterResponse> {
-    if (!this.reporter) {
-      return { success: false, fatalError: false };
-    }
+  protected override discardHeldTelemetry() {
+    super.discardHeldTelemetry();
+    this.invalidContextSubmissions.clear();
+  }
+
+  protected override async takeHeldTelemetry(): Promise<EventReporterPayload> {
     const evaluationSnapshot = await this.evaluationEventSnapshotPreprocessor.process(
       this.evaluationEventQueue.takeSnapshot(),
     );
-    const response = await this.reporter?.report({
+    return {
       context: this._context,
       discreteEvents: {
         trackedEvents: this.trackedEventQueue.takeBatch(),
@@ -91,7 +91,6 @@ export class ClientTelemetryEventCollector extends TelemetryEventCollector<
       droppedEvents: {
         evaluatedConfig: evaluationSnapshot.droppedCount,
       },
-    });
-    return response;
+    };
   }
 }

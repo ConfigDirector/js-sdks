@@ -83,7 +83,7 @@ export class InvalidContextSubmissions {
     return [...invalidKindEntries, ...sizeLimitEntries];
   }
 
-  private clear() {
+  public clear() {
     this.countsByKindSample.clear();
     this.countBeyondSampleLimit = 0;
     this.countsBySizeLimit.clear();

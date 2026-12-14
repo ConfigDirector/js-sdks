@@ -48,11 +48,13 @@ const failingWith = (failure: Error) => async (): Promise<Response> => {
   throw failure;
 };
 
-const fetchNotAllowed = () => {
+const errorNamedNotAllowed = () => {
   const error = new Error("Permission denied");
   error.name = "NotAllowedError";
-  return failingWith(error);
+  return error;
 };
+
+const fetchNotAllowed = () => failingWith(errorNamedNotAllowed());
 
 const heldAnswer = () => {
   let release: (answer: Response) => void = () => {};
@@ -60,6 +62,14 @@ const heldAnswer = () => {
     release = resolve;
   });
   return { answer: () => answer, release };
+};
+
+const heldFailure = (failure: Error) => {
+  let fail: () => void = () => {};
+  const answer = new Promise<Response>((_, reject) => {
+    fail = () => reject(failure);
+  });
+  return { answer: () => answer, fail };
 };
 
 describe("AbstractPollingTransport", () => {
@@ -273,6 +283,36 @@ describe("AbstractPollingTransport", () => {
 
       transport.close();
       connectAnswer.release(await acceptedAnswer());
+      await connecting;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+
+      expect(transport.pollsSent).toBe(1);
+    });
+
+    test("schedules no poll when it is closed just as an accepted connect is answered", async () => {
+      const connectAnswer = heldAnswer();
+      const connecting = transport.connect([connectAnswer.answer, acceptedAnswer]);
+      const accepted = await acceptedAnswer();
+
+      connectAnswer.release(accepted);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      transport.close();
+      await connecting;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+
+      expect(transport.pollsSent).toBe(1);
+    });
+
+    test("schedules no poll when it is closed just as a connect is rejected", async () => {
+      const connectFailure = heldFailure(errorNamedNotAllowed());
+      const connecting = transport.connect([connectFailure.answer, acceptedAnswer]).catch(() => {});
+
+      connectFailure.fail();
+      await Promise.resolve();
+      await Promise.resolve();
+      transport.close();
       await connecting;
       await vi.advanceTimersByTimeAsync(3_600_000);
 

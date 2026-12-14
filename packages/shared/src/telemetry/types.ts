@@ -2,6 +2,7 @@ import { type ConfigDirectorContext } from "../types";
 import type { EvaluatedConfigEvent, InvalidContextEvent } from "./telemetry-events";
 import type { TrackedEventEntry } from "./tracked-events";
 import type { TelemetryValue } from "./utils";
+import type { TelemetryReportOutcome } from "./telemetry-report-outcome";
 
 export type ReportableEvent = Record<string | symbol, any>;
 
@@ -34,11 +35,6 @@ export type TelemetryDroppedEvents = {
   capturedContexts?: number;
 };
 
-export type ReporterResponse = {
-  success: boolean;
-  fatalError: boolean;
-};
-
 export type EventReporterPayload = {
   discreteEvents: TelemetryDiscreteEvents;
   aggregatedEvents: TelemetryAggregatedEvents;
@@ -47,7 +43,7 @@ export type EventReporterPayload = {
 };
 
 export interface EventReporter {
-  report(payload: EventReporterPayload): Promise<ReporterResponse>;
+  report(payload: EventReporterPayload): Promise<TelemetryReportOutcome>;
 }
 
 export interface EventSnapshotPreprocessor<T extends ReportableEvent> {

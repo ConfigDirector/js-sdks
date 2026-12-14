@@ -5,9 +5,8 @@ import type {
   ConfigDirectorMetaContext,
   IdentifyingSdkOptions,
 } from "../types";
-import type { EventReport, EventReporter, EventReporterPayload, ReporterResponse } from "./types";
+import type { EventReport, EventReporter, EventReporterPayload } from "./types";
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
-import { isFetchErrorFatal } from "../errors";
 import type { UrlFactory, UrlLike } from "@shared/url";
 import { utf8ByteLength } from "@shared/utf8-byte-length";
 import {
@@ -15,10 +14,14 @@ import {
   boundTelemetryReport,
 } from "@shared/telemetry/telemetry-report-size-limit";
 import { sentContextOf } from "../sent-context";
+import {
+  REPORT_TOO_LARGE_STATUS,
+  outcomeOfAnAnsweredReport,
+  type TelemetryReportOutcome,
+} from "@shared/telemetry/telemetry-report-outcome";
 
 const KEEPALIVE_QUOTA_BYTES = 64 * 1_024;
 const LARGEST_BODY_SENT_WITH_KEEPALIVE_BYTES = KEEPALIVE_QUOTA_BYTES / 2;
-const REPORT_TOO_LARGE_STATUS = 413;
 
 export type EventReporterOptions = {
   sdkKey: string;
@@ -37,7 +40,6 @@ export class ClientEventReporter implements EventReporter {
   private readonly logger: ConfigDirectorLogger;
   private readonly url: UrlLike;
   private readonly clientSession: Promise<ClientSession>;
-  private executeRequests = true;
 
   constructor(options: EventReporterOptions) {
     this.sdkKey = options.sdkKey;
@@ -53,11 +55,7 @@ export class ClientEventReporter implements EventReporter {
     discreteEvents,
     aggregatedEvents,
     droppedEvents,
-  }: EventReporterPayload): Promise<ReporterResponse> {
-    if (!this.executeRequests) {
-      return { success: false, fatalError: true };
-    }
-
+  }: EventReporterPayload): Promise<TelemetryReportOutcome> {
     const { instanceId } = await this.clientSession;
     const eventReport: EventReport = {
       clientSdkKey: this.sdkKey,
@@ -74,14 +72,10 @@ export class ClientEventReporter implements EventReporter {
       droppedEvents,
     };
     if (this.isReportEmpty(eventReport)) {
-      return { success: true, fatalError: false };
+      return { kind: "nothing-to-report" };
     }
 
-    const response = await this.sendReport(eventReport);
-    if (response.fatalError) {
-      this.executeRequests = false;
-    }
-    return response;
+    return this.sendReport(eventReport);
   }
 
   private isReportEmpty(eventReport: EventReport) {
@@ -92,7 +86,7 @@ export class ClientEventReporter implements EventReporter {
     );
   }
 
-  private async sendReport(eventReport: EventReport): Promise<ReporterResponse> {
+  private async sendReport(eventReport: EventReport): Promise<TelemetryReportOutcome> {
     try {
       const body = this.boundedBodyOf(eventReport);
       const response = await fetchWithTimeout(
@@ -106,21 +100,19 @@ export class ClientEventReporter implements EventReporter {
         this.logger,
       );
 
-      const isFatalError = this.isStatusFatal(response.status);
-      if (isFatalError) {
-        this.logger.warn(
-          `[EventReporter] Received a fatal status response (${response.status}) from the telemetry endpoint. No more telemetry data will be sent.`,
-        );
-      } else if (response.status === REPORT_TOO_LARGE_STATUS) {
+      if (response.status === REPORT_TOO_LARGE_STATUS) {
         this.logger.warn(
           `[EventReporter] The telemetry endpoint responded with status ${response.status}. The events in this report were discarded.`,
         );
       }
-      return { success: response.ok, fatalError: isFatalError };
+      return outcomeOfAnAnsweredReport(response);
     } catch (error) {
-      const isFatal = isFetchErrorFatal(error);
+      if (ClientEventReporter.isFetchErrorARejection(error)) {
+        return { kind: "rejected", rejectionInWords: `error ${error}` };
+      }
+
       this.logger.warn(`[EventReporter] Error attempting to send telemetry data: ${error}`, { error });
-      return { success: false, fatalError: isFatal };
+      return { kind: "another-failure" };
     }
   }
 
@@ -137,7 +129,8 @@ export class ClientEventReporter implements EventReporter {
     }
   }
 
-  private isStatusFatal(status: number | undefined): boolean {
-    return !!status && status >= 400 && status < 500 && status != 429 && status != REPORT_TOO_LARGE_STATUS;
+  private static isFetchErrorARejection(fetchError: unknown): boolean {
+    const fetchNotAllowed = (fetchError as { name?: unknown } | undefined)?.name === "NotAllowedError";
+    return fetchNotAllowed || fetchError instanceof TypeError;
   }
 }

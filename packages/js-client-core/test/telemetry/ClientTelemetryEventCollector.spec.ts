@@ -4,7 +4,15 @@ import { commands } from "vitest/browser";
 import { ClientTelemetryEventCollector } from "../../src/telemetry/ClientTelemetryEventCollector";
 import type { EventReport } from "../../src/telemetry/types";
 import type { ClientSession } from "../../src/types";
-import { BASE_URL, TELEMETRY_URL, createCapturingLogger, createStubbedLogger, deferred } from "../helpers";
+import {
+  BASE_URL,
+  TELEMETRY_URL,
+  createCapturingLogger,
+  createStubbedLogger,
+  deferred,
+  sleepOnTheRealClock,
+  waitOnTheRealClock,
+} from "../helpers";
 import { defaultUrlFactory } from "@shared/url";
 import type { EvaluatedConfigEvent } from "@shared/telemetry/telemetry-events";
 import type { TelemetryValue } from "@shared/telemetry/utils";
@@ -554,26 +562,6 @@ describe("ClientTelemetryEventCollector", () => {
 
       expect(await invalidContextEntries(1)).toEqual([]);
     });
-
-    test("stops reporting invalid context submissions after a fatal response", async () => {
-      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 401 });
-      collector = createCollector();
-      collector.recordInvalidContextKind("Tenant");
-      await vi.advanceTimersByTimeAsync(5_000);
-      await vi.waitFor(
-        async () => {
-          if (!(await commands.mswWasRequestReceived())) throw new Error("Request not yet received");
-        },
-        { timeout: 2_000 },
-      );
-      await commands.mswUseHandlers({ url: TELEMETRY_URL });
-
-      collector.recordInvalidContextKind("Device");
-      await vi.advanceTimersByTimeAsync(35_000);
-      await drainNetwork();
-
-      expect(await commands.mswGetPayloads()).toHaveLength(0);
-    });
   });
 
   describe("recordContextOverSizeLimit", () => {
@@ -743,45 +731,280 @@ describe("ClientTelemetryEventCollector", () => {
     });
   });
 
-  describe("fatal error handling", () => {
-    test("stops collecting events after a fatal 4xx response", async () => {
-      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 400 });
-      const capturingLogger = createCapturingLogger();
+  describe("a rejected report", () => {
+    const RANDOM_FRACTION_OF_THE_SHORTEST_PAUSE = 0;
+    const INITIAL_FLUSH_DELAY = 5_000;
+    const FLUSH_INTERVAL = 10_000;
+    const SHORTEST_FIRST_PAUSE = 30_000;
+    const ONE_SECOND_INTO_THE_PAUSE = 1_000;
+    const PAUSE_WARNING_OF_A_401 =
+      "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 30 seconds.";
+    let capturingLogger: ReturnType<typeof createCapturingLogger>;
 
-      collector = createCollector({ logger: capturingLogger });
+    const createCollectorFlushingEveryTenSeconds = () =>
+      createCollector({
+        logger: capturingLogger,
+        initialFlushIntervalDelay: INITIAL_FLUSH_DELAY,
+        flushIntervalDelay: FLUSH_INTERVAL,
+      });
+
+    const evaluationOf = (key: string) => ({ ...baseEvent, key });
+
+    const trackedEventNamed = (name: string) => ({
+      outcome: "admitted" as const,
+      entry: { name, details: {}, happenedAt: "2026-12-14T10:00:05.000Z" },
+      warnings: [],
+    });
+
+    const pauseAfterARejectedFirstReport = async () => {
+      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 401 });
+      collector = createCollectorFlushingEveryTenSeconds();
       collector.evaluatedConfig(baseEvent);
-
-      await vi.advanceTimersByTimeAsync(5_000);
-      await vi.waitFor(
-        () => expect(capturingLogger.warn).toHaveBeenCalledWith(expect.stringContaining("400")),
-        { timeout: 2_000 },
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.warn).toHaveBeenCalledWith(PAUSE_WARNING_OF_A_401),
       );
-
-      // Further events should be silently dropped
       await commands.mswUseHandlers({ url: TELEMETRY_URL });
-      collector.evaluatedConfig({ ...baseEvent, key: "config-after-fatal" });
-      await vi.advanceTimersByTimeAsync(35_000);
-      await drainNetwork();
+    };
+
+    const firstReportAfterThePause = async () => {
+      await waitOnTheRealClock(async () => expect(await commands.mswGetPayloads()).toHaveLength(1));
+      return ((await commands.mswGetPayloads()) as EventReport[])[0];
+    };
+
+    const evaluatedKeysOf = (report: EventReport) =>
+      report.aggregatedEvents.evaluatedConfig.map((entry) => entry.event.key);
+
+    beforeEach(() => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_PAUSE);
+      capturingLogger = createCapturingLogger();
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    test("logs one warning naming the status and the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+
+      expect(capturingLogger.warn.mock.calls).toEqual([[PAUSE_WARNING_OF_A_401]]);
+    });
+
+    test("reports only what was evaluated after the pause ended", async () => {
+      await pauseAfterARejectedFirstReport();
+      await vi.advanceTimersByTimeAsync(ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(evaluatedKeysOf(await firstReportAfterThePause())).toEqual(["evaluated-after-the-pause"]);
+    });
+
+    test("sends no report before the pause is over", async () => {
+      await pauseAfterARejectedFirstReport();
+      await vi.advanceTimersByTimeAsync(ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE - 1);
+      await sleepOnTheRealClock();
+
       expect(await commands.mswGetPayloads()).toHaveLength(0);
     });
 
-    test("stops collecting events after a 401 response", async () => {
-      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 401 });
-      const capturingLogger = createCapturingLogger();
+    test("reports no invalid context kind recorded during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.recordInvalidContextKind("Tenant");
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
 
-      collector = createCollector({ logger: capturingLogger });
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect((await firstReportAfterThePause()).aggregatedEvents.invalidContext).toEqual([]);
+    });
+
+    test("reports no invalid context submissions absorbed during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.absorbInvalidContextSubmissions([
+        {
+          startTime: new Date("2026-12-14T10:00:00.000Z"),
+          endTime: new Date("2026-12-14T10:00:01.000Z"),
+          count: 2,
+          event: { reason: "invalid-context-kind", kindSample: "Tenant" },
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect((await firstReportAfterThePause()).aggregatedEvents.invalidContext).toEqual([]);
+    });
+
+    test("reports no tracked event recorded during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.trackedEvent(trackedEventNamed("tracked-during-the-pause"));
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.trackedEvent(trackedEventNamed("tracked-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(
+        (await firstReportAfterThePause()).discreteEvents.trackedEvents.map((entry) => entry.name),
+      ).toEqual(["tracked-after-the-pause"]);
+    });
+
+    test("reports no tracked event entries absorbed during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.absorbTrackedEventEntries([trackedEventNamed("absorbed-during-the-pause").entry]);
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect((await firstReportAfterThePause()).discreteEvents.trackedEvents).toEqual([]);
+    });
+
+    test("sends no report for a context update during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.recordInvalidContextKind("Tenant");
+
+      await collector.updateContext({ id: "user-submitted-during-the-pause" });
+      await sleepOnTheRealClock();
+
+      expect(await commands.mswGetPayloads()).toHaveLength(0);
+    });
+
+    test("collects again after a pause that a context update fell in", async () => {
+      await pauseAfterARejectedFirstReport();
+      await collector.updateContext({ id: "user-submitted-during-the-pause" });
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(evaluatedKeysOf(await firstReportAfterThePause())).toEqual(["evaluated-after-the-pause"]);
+    });
+
+    test("reports with the context submitted during the pause once it is over", async () => {
+      await pauseAfterARejectedFirstReport();
+      await collector.updateContext({ id: "user-submitted-during-the-pause" });
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect((await firstReportAfterThePause()).context).toEqual({ id: "user-submitted-during-the-pause" });
+    });
+
+    test("sends no report for a forced flush during the pause", async () => {
+      await pauseAfterARejectedFirstReport();
+      collector.recordInvalidContextKind("Tenant");
+
+      await collector.forceFlush();
+      await sleepOnTheRealClock();
+
+      expect(await commands.mswGetPayloads()).toHaveLength(0);
+    });
+
+    test("collects again after a pause that a forced flush fell in", async () => {
+      await pauseAfterARejectedFirstReport();
+      await collector.forceFlush();
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(evaluatedKeysOf(await firstReportAfterThePause())).toEqual(["evaluated-after-the-pause"]);
+    });
+
+    test("starts with the shortest pause again after an accepted report", async () => {
+      await pauseAfterARejectedFirstReport();
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+      await firstReportAfterThePause();
+      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 401 });
+
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(2));
+      expect(capturingLogger.warn.mock.calls[1]).toEqual([PAUSE_WARNING_OF_A_401]);
+    });
+
+    test("keeps the longer pause for a rejection that follows a 500", async () => {
+      await pauseAfterARejectedFirstReport();
+      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 500 });
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE);
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+      await waitOnTheRealClock(async () => expect(await commands.mswWasRequestReceived()).toBe(true));
+      await sleepOnTheRealClock();
+      await commands.mswUseHandlers({ url: TELEMETRY_URL, status: 401 });
+
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(2));
+      expect(capturingLogger.warn.mock.calls[1]).toEqual([
+        "[TelemetryEventCollector] A telemetry report was rejected with status 401. Telemetry is paused for 1 minute.",
+      ]);
+    });
+
+    test("pauses after a fetch TypeError, naming the error and the pause", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+      collector = createCollectorFlushingEveryTenSeconds();
       collector.evaluatedConfig(baseEvent);
 
-      await vi.advanceTimersByTimeAsync(5_000);
-      await vi.waitFor(
-        () => expect(capturingLogger.warn).toHaveBeenCalledWith(expect.stringContaining("401")),
-        { timeout: 2_000 },
-      );
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
 
-      await commands.mswUseHandlers({ url: TELEMETRY_URL });
-      collector.evaluatedConfig({ ...baseEvent, key: "config-after-unauthorized" });
-      await vi.advanceTimersByTimeAsync(35_000);
-      await drainNetwork();
+      expect(capturingLogger.warn).toHaveBeenCalledWith(
+        "[TelemetryEventCollector] A telemetry report was rejected with error TypeError: Failed to fetch. Telemetry is paused for 30 seconds.",
+      );
+    });
+
+    test("reports only what was evaluated after the pause that follows a fetch TypeError", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+      collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+      vi.unstubAllGlobals();
+      await vi.advanceTimersByTimeAsync(ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE);
+
+      collector.evaluatedConfig(evaluationOf("evaluated-after-the-pause"));
+      await vi.advanceTimersByTimeAsync(FLUSH_INTERVAL);
+
+      expect(evaluatedKeysOf(await firstReportAfterThePause())).toEqual(["evaluated-after-the-pause"]);
+    });
+
+    test("pauses after a fetch that is not allowed, naming the error and the pause", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("Not allowed", "NotAllowedError")));
+      collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(baseEvent);
+
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+
+      expect(capturingLogger.warn).toHaveBeenCalledWith(
+        "[TelemetryEventCollector] A telemetry report was rejected with error NotAllowedError: Not allowed. Telemetry is paused for 30 seconds.",
+      );
+    });
+
+    test("sends no report during the pause that follows a fetch that is not allowed", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("Not allowed", "NotAllowedError")));
+      collector = createCollectorFlushingEveryTenSeconds();
+      collector.evaluatedConfig(baseEvent);
+      await vi.advanceTimersByTimeAsync(INITIAL_FLUSH_DELAY);
+      vi.unstubAllGlobals();
+      await vi.advanceTimersByTimeAsync(ONE_SECOND_INTO_THE_PAUSE);
+      collector.evaluatedConfig(evaluationOf("evaluated-during-the-pause"));
+
+      await vi.advanceTimersByTimeAsync(SHORTEST_FIRST_PAUSE - ONE_SECOND_INTO_THE_PAUSE - 1);
+      await sleepOnTheRealClock();
 
       expect(await commands.mswGetPayloads()).toHaveLength(0);
     });
@@ -839,35 +1062,6 @@ describe("ClientTelemetryEventCollector", () => {
   });
 
   describe("fetch error handling", () => {
-    test("a TypeError stops collecting events", async () => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
-
-      collector = createCollector();
-      collector.evaluatedConfig(baseEvent);
-      await vi.advanceTimersByTimeAsync(5_000);
-
-      // Restore real network — but the collector should have halted after the fatal error
-      vi.unstubAllGlobals();
-      collector.evaluatedConfig(baseEvent);
-      await vi.advanceTimersByTimeAsync(35_000);
-      await drainNetwork();
-      expect(await commands.mswGetPayloads()).toHaveLength(0);
-    });
-
-    test("a DOMException NotAllowedError stops collecting events", async () => {
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("Not allowed", "NotAllowedError")));
-
-      collector = createCollector();
-      collector.evaluatedConfig(baseEvent);
-      await vi.advanceTimersByTimeAsync(5_000);
-
-      vi.unstubAllGlobals();
-      collector.evaluatedConfig(baseEvent);
-      await vi.advanceTimersByTimeAsync(35_000);
-      await drainNetwork();
-      expect(await commands.mswGetPayloads()).toHaveLength(0);
-    });
-
     test("a DOMException AbortError does not stop collecting events", async () => {
       vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new DOMException("Aborted", "AbortError")));
 

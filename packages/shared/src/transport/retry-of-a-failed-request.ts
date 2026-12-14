@@ -25,6 +25,16 @@ type FailedRequest = {
   randomFraction: number;
 };
 
+type RejectedTelemetryReport = {
+  rejectedReportsInARowBefore: number;
+  randomFraction: number;
+};
+
+type TelemetryPause = {
+  rejectedReportsInARow: number;
+  pauseMilliseconds: number;
+};
+
 type FailedPoll = {
   pollRejected: boolean;
   rejectionsInARowBefore: number;
@@ -69,6 +79,19 @@ export const retryOfAFailedPoll = (failedPoll: FailedPoll): RetryOfAFailedPoll =
   return {
     ...retry,
     waitMilliseconds: Math.max(failedPoll.pollingIntervalMilliseconds, retry.waitMilliseconds),
+  };
+};
+
+export const telemetryPauseAfterARejectedReport = (
+  rejectedReport: RejectedTelemetryReport,
+): TelemetryPause => {
+  const rejectedReportsInARow = rejectedReport.rejectedReportsInARowBefore + 1;
+  return {
+    rejectedReportsInARow,
+    pauseMilliseconds: waitSpreadOverStep(
+      rejectionStepMilliseconds(rejectedReportsInARow),
+      rejectedReport.randomFraction,
+    ),
   };
 };
 

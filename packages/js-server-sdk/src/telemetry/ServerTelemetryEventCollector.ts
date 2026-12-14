@@ -4,8 +4,8 @@ import type { EvaluatedConfigEvent } from "@shared/telemetry/telemetry-events";
 import type {
   EvaluatedConfig,
   EventReporter,
+  EventReporterPayload,
   EventSnapshotPreprocessor,
-  ReporterResponse,
   ServerTelemetryClient,
   ServerTelemetryEventCollectorOptions,
 } from "./types";
@@ -42,7 +42,7 @@ export class ServerTelemetryEventCollector
   }
 
   public evaluatedConfig<T extends ConfigValueType>(payload: EvaluatedConfig<T>): void {
-    if (!this.collectEvents) {
+    if (!this.isCollecting) {
       return;
     }
     const context = payload.context ?? undefined;
@@ -95,15 +95,18 @@ export class ServerTelemetryEventCollector
     return { contexts, droppedCount };
   }
 
-  protected override async flush(): Promise<ReporterResponse> {
-    if (!this.reporter) {
-      return { success: false, fatalError: false };
-    }
+  protected override discardHeldTelemetry() {
+    super.discardHeldTelemetry();
+    this.contexts.clearAndReset();
+    this.invalidContextSubmissions.clear();
+  }
+
+  protected override async takeHeldTelemetry(): Promise<EventReporterPayload> {
     const evaluationSnapshot = await this.evaluationEventSnapshotPreprocessor.process(
       this.evaluationEventQueue.takeSnapshot(),
     );
     const contextsSnapshot = this.snapshotContexts();
-    const response = await this.reporter?.report({
+    return {
       context: this._context,
       discreteEvents: {
         capturedContexts: contextsSnapshot.contexts,
@@ -117,7 +120,6 @@ export class ServerTelemetryEventCollector
         evaluatedConfig: evaluationSnapshot.droppedCount,
         capturedContexts: contextsSnapshot.droppedCount,
       },
-    });
-    return response;
+    };
   }
 }

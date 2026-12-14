@@ -2,6 +2,8 @@ import { ConfigDirectorConnectionError } from "../errors";
 import type { ConfigDirectorLogger } from "../types";
 import { isRejectionStatus, retryOfAFailedPoll, waitInWords } from "./retry-of-a-failed-request";
 
+type SettledPoll = { kind: "accepted" } | { kind: "failed"; failure: unknown };
+
 type PollOutcome =
   | { kind: "accepted" }
   | { kind: "rejection-reported-in-full"; error: ConfigDirectorConnectionError; waitMilliseconds: number }
@@ -63,7 +65,8 @@ export abstract class AbstractPollingTransport {
     sendPoll: () => Promise<void>,
     applicationAskedForThePoll: boolean,
   ): Promise<void> {
-    const outcome = await this.outcomeOfPoll(connection, sendPoll, applicationAskedForThePoll);
+    const settledPoll = await AbstractPollingTransport.settledPollOf(sendPoll);
+    const outcome = this.outcomeOfPoll(connection, settledPoll, applicationAskedForThePoll);
     switch (outcome.kind) {
       case "accepted":
         this.keepPollingOnTheInterval(connection, sendPoll);
@@ -86,21 +89,28 @@ export abstract class AbstractPollingTransport {
     }
   }
 
-  private async outcomeOfPoll(
-    connection: number,
-    sendPoll: () => Promise<void>,
-    applicationAskedForThePoll: boolean,
-  ): Promise<PollOutcome> {
+  private static async settledPollOf(sendPoll: () => Promise<void>): Promise<SettledPoll> {
     try {
       await sendPoll();
+      return { kind: "accepted" };
     } catch (failure) {
+      return { kind: "failed", failure };
+    }
+  }
+
+  private outcomeOfPoll(
+    connection: number,
+    settledPoll: SettledPoll,
+    applicationAskedForThePoll: boolean,
+  ): PollOutcome {
+    if (settledPoll.kind === "failed") {
       if (!this.isCurrentConnection(connection)) {
         return {
           kind: "failed-for-a-replaced-connection",
-          error: AbstractPollingTransport.errorOfAnotherFailure(failure),
+          error: AbstractPollingTransport.errorOfAnotherFailure(settledPoll.failure),
         };
       }
-      return this.outcomeOfFailedPoll(failure, applicationAskedForThePoll);
+      return this.outcomeOfFailedPoll(settledPoll.failure, applicationAskedForThePoll);
     }
 
     if (!this.isCurrentConnection(connection)) {
