@@ -46,7 +46,7 @@ import { telemetrySettingsOf, type TelemetrySettings } from "./telemetry-setting
 
 const liveTimeoutWarningDetails: { [M in LiveConnectionMode]: string } = {
   streaming:
-    "The client will continue to retry since there were no fatal errors detected. Configs will return the default value until the connection succeeds.",
+    "The client will continue to retry. Configs will return the default value until the connection succeeds.",
   polling:
     "Since the client was configured without streaming, configs may not update and always return the default value.",
 };
@@ -152,7 +152,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
 
     this.transport.on("connectionError", (error: Error) => {
       this.logger.error(
-        "[ConfigDirectorClient] The connection encountered an unrecoverable error and will not be retried. Configs will no longer receive updates.",
+        "[ConfigDirectorClient] The connection was rejected.",
         error,
       );
       this.eventEmitter.emit("connectionError", { error });

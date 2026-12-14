@@ -5,6 +5,29 @@ import { Emitter } from "../src/Emitter";
 
 export const sleep = async (time: number) => await new Promise<void>((r) => setTimeout(() => r(), time));
 
+const realSetTimeout = globalThis.setTimeout;
+const REAL_CLOCK_CHECKS = 400;
+const REAL_CLOCK_CHECK_INTERVAL_MILLISECONDS = 5;
+
+const REAL_CLOCK_SETTLE_MILLISECONDS = 100;
+
+export const sleepOnTheRealClock = async () =>
+  await new Promise<void>((resolve) => realSetTimeout(resolve, REAL_CLOCK_SETTLE_MILLISECONDS));
+
+export const waitOnTheRealClock = async (assertion: () => void | Promise<void>) => {
+  for (let check = 1; ; check++) {
+    try {
+      await assertion();
+      return;
+    } catch (error) {
+      if (check === REAL_CLOCK_CHECKS) {
+        throw error;
+      }
+      await new Promise<void>((resolve) => realSetTimeout(resolve, REAL_CLOCK_CHECK_INTERVAL_MILLISECONDS));
+    }
+  }
+};
+
 export const SSE_URL = "https://client-sdk-api.configdirector.com/client/sse/v1" as const;
 export const PULL_URL = "https://client-sdk-api.configdirector.com/client/pull/v1" as const;
 export const POLL_URL = "https://client-sdk-api.configdirector.com/client/polling/v1" as const;

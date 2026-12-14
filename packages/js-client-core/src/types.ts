@@ -145,7 +145,7 @@ export type ConnectionOptions = {
   /**
    * The timeout, in _milliseconds_, to be used in initialization and when updating the context.
    * If streaming is enabled, the operation (initialization or context update) may still succeed
-   * after it times out if no unrecoverable errors are encountered (like an invalid SDK key).
+   * after it times out, because the client keeps retrying.
    * If streaming is disabled, if the operation times out, it will not be retried. This option has
    * no effect in `offline` mode.
    */
@@ -256,10 +256,11 @@ export interface ConfigDirectorClient extends EventProvider<ClientEvents> {
    * {@link watch} or {@link getValue}.
    *
    * If the connection fails or is interrupted with a transient error (network error,
-   * internal server error, etc) the client will continue to attempt to connect. However,
-   * if the connection fails with a persistent error, like an invalid SDK key, the client will
-   * not attempt to re-connect and an error will be logged to the console or the provided
-   * logger.
+   * internal server error, etc) the client will continue to attempt to connect. If ConfigDirector
+   * rejects a streaming connection (a 4xx answer other than 429, like a 401 for an SDK key it does
+   * not accept), an error is logged to the console or the provided logger and the client keeps
+   * retrying with longer waits, from about a minute up to an hour. Without streaming, such an
+   * answer stops the client from connecting again.
    *
    * A context whose {@link ConfigDirectorContext.kind} is invalid is ignored as a whole: an error is
    * logged, and the client connects as if no context had been provided.
@@ -302,8 +303,10 @@ export interface ConfigDirectorClient extends EventProvider<ClientEvents> {
    * Whether the client is trying to get its very first payload from the server. Upon client creation,
    * it is `false`. It becomes `true` when `initialize` is called on a client that has never received a
    * payload, stays `true` through timeouts and retries, and becomes `false` when the first payload
-   * arrives, when a fatal connection error stops the retries, or on `close`. `updateContext` and
-   * `resumeNetwork` never set it, and once a payload has been received it is never `true` again.
+   * arrives, when ConfigDirector rejects the connection (a 4xx answer other than 429, such as a 401
+   * for an SDK key it does not accept), or on `close`. After a rejected streaming connection the
+   * client keeps retrying while this stays `false`. `updateContext` and `resumeNetwork` never set
+   * it, and once a payload has been received it is never `true` again.
    */
   get isInitializing(): boolean;
 
@@ -404,7 +407,7 @@ export type TransportOptions = {
   clientSession: Promise<ClientSession>;
   logger: ConfigDirectorLogger;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
-  connectionRetryDelay: ConnectionRetryDelayCalculator;
+  connectionRetryDelay?: ConnectionRetryDelayCalculator;
   pollingInterval?: number;
 };
 

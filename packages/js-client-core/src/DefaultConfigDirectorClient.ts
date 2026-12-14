@@ -46,7 +46,6 @@ import {
   type CachedValues,
   type CachingPlan,
 } from "./cached-values";
-const MAX_EXPONENTIAL_DELAY = 9; // 2^9 = 512 seconds, to cap it to under 10min
 
 type ContextSubmission = Exclude<ClientConnectAction, "network resume">;
 
@@ -176,7 +175,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     this.transport.on("connectionError", (error: Error) => {
       this.initializing = false;
       this.logger.error(
-        "[ConfigDirectorClient] The connection encountered an unrecoverable error and will not be retried. Configs will no longer receive updates.",
+        "[ConfigDirectorClient] The connection was rejected.",
         error,
       );
       this.emit("connectionError", { error });
@@ -345,12 +344,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
           },
           logger: this.logger,
           fetch: internalClientOptions?.fetch,
-          connectionRetryDelay:
-            internalClientOptions?.connectionRetryDelay ??
-            ((attempt: number) => {
-              const seconds = Math.pow(2, Math.min(attempt, MAX_EXPONENTIAL_DELAY));
-              return seconds * 1_000;
-            }),
+          connectionRetryDelay: internalClientOptions?.connectionRetryDelay,
           pollingInterval: this.pollingIntervalFor(plan.mode, clientOptions?.connection?.pollingInterval),
         });
       }
@@ -485,7 +479,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
   private timeoutWarningDetails(): string {
     switch (this.connectionPlan.kind) {
       case "connect":
-        return "The client will continue to retry since there were no fatal errors detected. Configs will return the default value until the connection succeeds.";
+        return "The client will continue to retry. Configs will return the default value until the connection succeeds.";
       case "stay-offline":
         return "The offline values were not delivered, so configs return the default value.";
     }

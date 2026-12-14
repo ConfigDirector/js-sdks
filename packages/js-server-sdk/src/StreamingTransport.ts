@@ -11,8 +11,11 @@ import { randomUUID } from "node:crypto";
 import { createEventSourceClient } from "@eventsource/index";
 import type { EventSourceClient } from "@eventsource/EventSourceClient";
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
-
-const MAX_EXPONENTIAL_DELAY = 9; // 2^9 = 512 seconds, to cap it to under 10min
+import {
+  isRejectionStatus,
+  retryOfAFailedRequest,
+  waitInWords,
+} from "@shared/transport/retry-of-a-failed-request";
 
 const HEARTBEAT_INTERVAL_MS = 90_000;
 
@@ -24,6 +27,7 @@ export class StreamingTransport implements Transport {
   private heartbeatUrl: URL;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private _sessionId: string | undefined;
+  private rejectionsInARow = 0;
 
   constructor(private readonly options: TransportOptions) {
     this.options = options;
@@ -37,6 +41,7 @@ export class StreamingTransport implements Transport {
       this.close();
     }
 
+    let applicationAskedForTheRequest = true;
     const eventSourcePromise = new Promise<this>((resolve, reject) => {
       this.eventSource = createEventSourceClient({
         url: this.url,
@@ -49,28 +54,37 @@ export class StreamingTransport implements Transport {
         },
         onConnect: () => {
           this.logger.debug("[StreamingTransport] Connected");
+          this.rejectionsInARow = 0;
+          applicationAskedForTheRequest = false;
           resolve(this);
         },
-        shouldReconnect: (state) => {
-          const reconnect = !this.isStatusFatal(state.status);
-          if (!reconnect) {
-            this.stopHeartbeat();
-            const error = this.prepareFatalError(state.status, state.error);
-            this.eventEmitter.emit("connectionError", error);
-            reject(error);
-          }
-          return reconnect;
-        },
         calculateReconnectDelay: (state) => {
-          const seconds = Math.pow(2, Math.min(state.attempt, MAX_EXPONENTIAL_DELAY));
-          const delay = seconds * 1_000;
-          const logMessage = `[StreamingTransport] Scheduling reconnect attempt #${state.attempt} in ${delay}ms.`;
-          if (state.attempt <= 5) {
-            this.logger.info(logMessage);
-          } else {
-            this.logger.warn(logMessage);
+          const retry = retryOfAFailedRequest({
+            requestRejected: isRejectionStatus(state.status),
+            rejectionsInARowBefore: this.rejectionsInARow,
+            failedAttemptsInARow: state.attempt,
+            applicationAskedForTheRequest,
+            randomFraction: Math.random(),
+          });
+          this.rejectionsInARow = retry.rejectionsInARow;
+          applicationAskedForTheRequest = false;
+
+          switch (retry.kind) {
+            case "rejection-reported-in-full": {
+              const error = this.rejectionError(state.status, retry.waitMilliseconds);
+              this.eventEmitter.emit("connectionError", error);
+              reject(error);
+              return retry.waitMilliseconds;
+            }
+            case "rejection-logged-as-a-warning":
+              this.logger.warn(
+                `[StreamingTransport] Connection failed with status: ${state.status} again. The client will try again in ${waitInWords(retry.waitMilliseconds)}.`,
+              );
+              return retry.waitMilliseconds;
+            case "another-failure":
+              this.logReconnectAttempt(state.attempt, retry.waitMilliseconds);
+              return retry.waitMilliseconds;
           }
-          return delay;
         },
         onDisconnect: () => {
           this.logger.debug("[StreamingTransport] Disconnected");
@@ -141,19 +155,21 @@ export class StreamingTransport implements Transport {
     }
   }
 
-  private prepareFatalError(
+  private rejectionError(
     responseStatus: number | undefined,
-    error: Error | undefined,
+    waitMilliseconds: number,
   ): ConfigDirectorConnectionError {
-    const status = responseStatus ?? 0;
-    const headline = `Connection failed with status: ${responseStatus ?? "unknown"}.`;
-    const errorLine = error ? ` Error: ${error}.` : "";
-    const message = `${headline}${errorLine} This is an unrecoverable error, will not attempt to reconnect.`;
-    return new ConfigDirectorConnectionError(message, status);
+    const message = `Connection failed with status: ${responseStatus}. The client will try again in ${waitInWords(waitMilliseconds)}.`;
+    return new ConfigDirectorConnectionError(message, responseStatus ?? 0);
   }
 
-  private isStatusFatal(status: number | undefined): boolean {
-    return !!status && status >= 400 && status < 500 && status != 429;
+  private logReconnectAttempt(attempt: number, waitMilliseconds: number) {
+    const logMessage = `[StreamingTransport] Scheduling reconnect attempt #${attempt} in ${waitMilliseconds}ms.`;
+    if (attempt <= 5) {
+      this.logger.info(logMessage);
+    } else {
+      this.logger.warn(logMessage);
+    }
   }
 
   public get isConnected(): boolean {

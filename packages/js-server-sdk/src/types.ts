@@ -89,7 +89,7 @@ export type ConnectionOptions = {
   /**
    * The timeout, in milliseconds, to be used in initialization and when updating the context.
    * If streaming is enabled, the operation (initialization or context update) may still succeed
-   * after it times out if no unrecoverable errors are encountered (like an invalid SDK key).
+   * after it times out, because the client keeps retrying.
    * If streaming is disabled, if the operation times out, it will not be retried. This option has
    * no effect in `offline` mode.
    *
@@ -217,10 +217,11 @@ export interface ConfigDirectorClient {
    * {@link watch} or {@link getValue}.
    *
    * If the connection fails or is interrupted with a transient error (network error,
-   * internal server error, etc) the client will continue to attempt to connect. However,
-   * if the connection fails with a persistent error, like an invalid SDK key, the client will
-   * not attempt to re-connect and an error will be logged to the console or the provided
-   * logger.
+   * internal server error, etc) the client will continue to attempt to connect. If ConfigDirector
+   * rejects a streaming connection (a 4xx answer other than 429, like a 401 for an SDK key it does
+   * not accept), an error is logged to the console or the provided logger and the client keeps
+   * retrying with longer waits, from about a minute up to an hour. Without streaming, such an
+   * answer stops the client from connecting again.
    */
   initialize(): Promise<void>;
 

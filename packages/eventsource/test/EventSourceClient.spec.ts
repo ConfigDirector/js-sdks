@@ -145,6 +145,32 @@ describe("EventSourceClient", () => {
       expect(capturedLastEventIds[1]).toBe("99"); // server-provided id sent on reconnect
     });
 
+    test("does not reconnect when it is closed while the reconnect delay is calculated", async () => {
+      const url = "http://localhost/sse";
+      let requestCount = 0;
+      server.use(
+        http.get(url, () => {
+          requestCount++;
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
+
+      await new Promise<void>((resolve) => {
+        const client = createEventSourceClient({
+          url,
+          calculateReconnectDelay: () => {
+            client.close();
+            resolve();
+            return 1;
+          },
+        });
+        client.connect();
+      });
+      await sleep(50);
+
+      expect(requestCount).toBe(1);
+    });
+
     test("does not send Last-Event-ID header when lastEventId is absent", async () => {
       const url = "http://localhost/sse";
       let capturedHeaders: Headers | undefined;

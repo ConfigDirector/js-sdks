@@ -61,6 +61,8 @@ describe("ConfigDirectorProvider (via @openfeature/server-sdk)", () => {
   beforeEach(() => server.resetHandlers());
 
   afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     await OpenFeature.clearProviders();
     OpenFeature.setContext({});
     OpenFeature.clearHandlers();
@@ -845,6 +847,44 @@ describe("ConfigDirectorProvider (via @openfeature/server-sdk)", () => {
       ).rejects.toThrow(ProviderNotReadyError);
 
       expect(OpenFeature.getClient().providerStatus).toBe(ProviderStatus.ERROR);
+    });
+
+    test("reports ready once when a retry is accepted after ConfigDirector rejected the SDK key", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      let connectionAttempts = 0;
+      const acceptedConnection = () =>
+        buildResponse(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                message(fullBundle({ "dark-mode": configWithValue("dark-mode", "boolean", "true") })),
+              );
+            },
+          }),
+        );
+      server.use(
+        http.post(SSE_URL, () => {
+          connectionAttempts++;
+          return connectionAttempts === 1 ? new HttpResponse(null, { status: 401 }) : acceptedConnection();
+        }),
+      );
+      const client = OpenFeature.getClient();
+      const readyEvents: unknown[] = [];
+      client.addHandler(ProviderEvents.Ready, (details: unknown) => readyEvents.push(details));
+
+      vi.useFakeTimers();
+      await OpenFeature.setProviderAndWait(new ConfigDirectorProvider("sdk-key", { logger })).catch(
+        () => undefined,
+      );
+      expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+
+      await vi.waitFor(async () => expect(await client.getBooleanValue("dark-mode", false)).toBe(true), {
+        timeout: 2_000,
+      });
+      expect(readyEvents).toHaveLength(1);
+      expect(client.providerStatus).toBe(ProviderStatus.READY);
     });
   });
 

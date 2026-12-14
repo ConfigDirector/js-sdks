@@ -20,6 +20,8 @@ import {
   createCapturingLogger,
   createStubbedLogger,
   deferred,
+  waitOnTheRealClock,
+  sleepOnTheRealClock,
   type Deferred,
 } from "./helpers";
 
@@ -484,7 +486,7 @@ describe("ConfigDirectorClient", () => {
   });
 
   describe("isInitializing", () => {
-    test("is false again after a fatal connection error", async () => {
+    test("is false again after the connection is rejected", async () => {
       await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
       client = createClient("sdk-key", { logger, connection: { timeout: 100 } });
 
@@ -1921,7 +1923,7 @@ describe("ConfigDirectorClient", () => {
       expect(eventCount).toBe(1); // confirm handler fired once before dispose; verify below it won't again
     });
 
-    test("emits connectionError when the stream dies with a fatal status after connecting", async () => {
+    test("emits connectionError when a reconnect attempt is rejected", async () => {
       await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }], { status: 401 }]);
       const failingClient = new DefaultConfigDirectorClient(
         () => telemetryClient,
@@ -2069,6 +2071,313 @@ describe("ConfigDirectorClient", () => {
       expect(payloads).toHaveLength(3);
       // All three requests should carry the last context
       expect((payloads[2] as any)?.givenContext).toEqual({ id: "user-1", name: "Alice", traits: {} });
+    });
+  });
+
+  describe("a rejected streaming connection", () => {
+    const configSetAfterRecovery = full({
+      "my-config": {
+        id: "00000000-0000-0000-0000-000000000001",
+        key: "my-config",
+        type: "string",
+        value: "recovered",
+      },
+    });
+    const requestCount = async () => (await commands.mswGetPayloads()).length;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.spyOn(Math, "random").mockReturnValue(0);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test("becomes ready on the retry after its client SDK key was rejected", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: configSetAfterRecovery }]]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const readyEvents: unknown[] = [];
+      client.on("clientReady", (event) => readyEvents.push(event));
+
+      await client.initialize();
+      expect(client.isReady).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await waitOnTheRealClock(() => expect(client.isReady).toBe(true));
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+      expect(readyEvents).toHaveLength(1);
+    });
+
+    test("does not retry before the shortest wait of the first step", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(29_999);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(2));
+    });
+
+    test("does not retry before the longest wait of the first step when the spread lands there", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(59_998);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(2));
+    });
+
+    test("waits the second step after a second rejection in a row", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(59_999);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(3));
+    });
+
+    test("emits connectionError once for a run of rejections", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(2));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.error.message).toMatch(/401/);
+      expect(events[0]?.error.message).toMatch(/30 seconds/);
+    });
+
+    test("logs one warning naming the status and the next wait for a later rejection of the run", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      expect(capturingLogger.warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await waitOnTheRealClock(() => expect(capturingLogger.warn).toHaveBeenCalledTimes(1));
+      expect(capturingLogger.warn).toHaveBeenCalledWith(expect.stringContaining("401"));
+      expect(capturingLogger.warn).toHaveBeenCalledWith(expect.stringContaining("1 minute"));
+    });
+
+    test("emits connectionError again for a rejection that follows a connection", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: full() }], { status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(client.isReady).toBe(true));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await waitOnTheRealClock(() => expect(events).toHaveLength(2));
+    });
+
+    test("sends a request at once when the context is updated during the wait", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: configSetAfterRecovery }]]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      await client.updateContext({ id: "user-1" });
+
+      expect(await requestCount()).toBe(2);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("sends a request at once when initialize is called again during the wait", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: configSetAfterRecovery }]]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      await client.initialize();
+
+      expect(await requestCount()).toBe(2);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("sends a request at once when the network is resumed during the wait", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: configSetAfterRecovery }]]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      client.pauseNetwork();
+      await client.resumeNetwork();
+
+      expect(await requestCount()).toBe(2);
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+    });
+
+    test("sends no retry while the network is paused", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize();
+      client.pauseNetwork();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await sleepOnTheRealClock();
+
+      expect(await requestCount()).toBe(1);
+    });
+
+    test("reports in full a rejected context update during the wait", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+
+      await client.initialize();
+      await client.updateContext({ id: "user-1" });
+
+      expect(events).toHaveLength(2);
+      expect(events[1]?.error.message).toMatch(/1 minute/);
+    });
+
+    test("reports in full a rejected context update whose answer arrives after the timeout", async () => {
+      vi.useRealTimers();
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 100 } });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+      await client.initialize();
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }], 400);
+
+      await client.updateContext({ id: "user-1" });
+      expect(events).toHaveLength(1);
+
+      await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 2_000 });
+      expect(events[1]?.error.message).toMatch(/1 minute/);
+    });
+
+    test("sends no further request once it is disposed from a connectionError handler", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      const disposedClient = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      client = disposedClient;
+      disposedClient.on("connectionError", () => disposedClient.dispose());
+
+      await disposedClient.initialize();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await sleepOnTheRealClock();
+
+      expect(await requestCount()).toBe(1);
+    });
+  });
+
+  describe("a streaming connection that fails without being rejected", () => {
+    const requestCount = async () => (await commands.mswGetPayloads()).length;
+    const firstReconnectScheduled = expect.stringContaining("reconnect attempt #1");
+    const secondReconnectScheduled = expect.stringContaining("reconnect attempt #2");
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    test("does not reconnect before the shortest wait of the first step", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 503 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+
+      void client.initialize();
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(firstReconnectScheduled),
+      );
+      await vi.advanceTimersByTimeAsync(999);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(2));
+    });
+
+    test("does not reconnect before the longest wait of the first step when the spread lands there", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 503 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+
+      void client.initialize();
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(firstReconnectScheduled),
+      );
+      await vi.advanceTimersByTimeAsync(1_998);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(2));
+    });
+
+    test("waits the second step after a second failure in a row", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 503 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+
+      void client.initialize();
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(firstReconnectScheduled),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(secondReconnectScheduled),
+      );
+      await vi.advanceTimersByTimeAsync(1_999);
+      await sleepOnTheRealClock();
+      expect(await requestCount()).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(async () => expect(await requestCount()).toBe(3));
+    });
+
+    test("emits no connectionError after a 503", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 503 }]);
+      const capturingLogger = createCapturingLogger();
+      client = createClient("sdk-key", { logger: capturingLogger, connection: { timeout: 5_000 } });
+      const events: { error: Error }[] = [];
+      client.on("connectionError", (event) => events.push(event));
+
+      void client.initialize();
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(firstReconnectScheduled),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() =>
+        expect(capturingLogger.info).toHaveBeenCalledWith(secondReconnectScheduled),
+      );
+
+      expect(events).toHaveLength(0);
     });
   });
 

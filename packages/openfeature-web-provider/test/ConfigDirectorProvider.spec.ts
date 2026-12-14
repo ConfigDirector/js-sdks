@@ -58,6 +58,8 @@ describe("ConfigDirectorProvider (via @openfeature/web-sdk)", () => {
   beforeEach(forgetCachedValues);
 
   afterEach(async () => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     await OpenFeature.clearProviders();
     await OpenFeature.clearContexts();
     OpenFeature.clearHandlers();
@@ -773,6 +775,29 @@ describe("ConfigDirectorProvider (via @openfeature/web-sdk)", () => {
       await vi.waitFor(() => expect(client.providerStatus).toBe(ProviderStatus.READY), { timeout: 2_000 });
 
       expect(client.getStringValue("greeting", "default")).toBe("Bye");
+    });
+
+    test("reports ready once when a retry is accepted after ConfigDirector rejected the SDK key", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      await commands.mswUseSseHandler(SSE_URL, [
+        { status: 401 },
+        [{ data: full(boolConfig("dark-mode", true)) }],
+      ]);
+      const client = OpenFeature.getClient();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(
+        OpenFeature.setProviderAndWait(new ConfigDirectorProvider("sdk-key", { logger })),
+      ).rejects.toThrow(ProviderNotReadyError);
+      expect(client.providerStatus).toBe(ProviderStatus.ERROR);
+      const readyEvents: unknown[] = [];
+      client.addHandler(ProviderEvents.Ready, (details: unknown) => readyEvents.push(details));
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+
+      await vi.waitFor(() => expect(client.providerStatus).toBe(ProviderStatus.READY), { timeout: 2_000 });
+      expect(readyEvents).toHaveLength(1);
+      expect(client.getBooleanValue("dark-mode", false)).toBe(true);
     });
   });
 

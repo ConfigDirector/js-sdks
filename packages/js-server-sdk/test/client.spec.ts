@@ -8,7 +8,14 @@ import { ServerTelemetryEventCollector } from "../src/telemetry";
 import type { ServerTelemetryClient } from "../src/telemetry";
 import type { ConfigBundle, Transport, TransportEvents } from "../src/types";
 import EventEmitter from "node:events";
-import { createStubbedLogger, sleep, SSE_URL, POLLING_URL, TELEMETRY_URL } from "./helpers";
+import {
+  createStubbedLogger,
+  sleep,
+  SSE_URL,
+  POLLING_URL,
+  TELEMETRY_URL,
+  waitOnTheRealClock,
+} from "./helpers";
 
 const buildResponse = (stream: ReadableStream) => {
   return new Response(stream, {
@@ -61,7 +68,10 @@ describe("ConfigDirectorClient", () => {
     server.listen({ onUnhandledRequest: "error" });
   });
   beforeEach(() => server.resetHandlers());
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
   afterAll(() => server.close());
 
   test("establishes a valid connection on initialize", async () => {
@@ -1411,6 +1421,122 @@ describe("ConfigDirectorClient", () => {
       expect(events).toHaveLength(1);
       expect(events[0].error).toBeInstanceOf(Error);
       expect(events[0].error.message).toMatch(/401/);
+      client.dispose();
+    });
+
+    test("becomes ready on the retry after its server SDK key was rejected", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      let callCount = 0;
+      const acceptedConnection = () =>
+        buildResponse(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                message({
+                  environmentId: "10000000-0000-0000-0000-000000000000",
+                  projectId: "20000000-0000-0000-0000-000000000000",
+                  kind: "full",
+                  configs: { "my-config": serverConfig("my-config", "string", "recovered") },
+                }),
+              );
+            },
+          }),
+        );
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 1 ? HttpResponse.text("Unauthorized", { status: 401 }) : acceptedConnection();
+        }),
+        http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+      );
+      let readyEvents = 0;
+      const client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      client.on("clientReady", () => readyEvents++);
+
+      vi.useFakeTimers();
+      await client.initialize();
+      expect(client.isReady).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+
+      await vi.waitFor(() => expect(client.isReady).toBe(true));
+      expect(client.getValue("my-config", "default")).toBe("recovered");
+      expect(readyEvents).toBe(1);
+      client.dispose();
+    });
+
+    test("sends a request at once when initialize is called again after its server SDK key was rejected", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+        http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+      );
+      const events: { error: Error }[] = [];
+      const client = createClient("sdk-key", {
+        logger,
+        connection: { timeout: 5_000 },
+        hooks: { connectionError: (event) => events.push(event) },
+      });
+
+      vi.useFakeTimers();
+      await client.initialize();
+      await client.initialize();
+
+      expect(callCount).toBe(2);
+      expect(events).toHaveLength(2);
+      expect(events[1]?.error.message).toMatch(/1 minute/);
+      client.dispose();
+    });
+
+    test("calls the connectionError hook once while its server SDK key keeps being rejected", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+        http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+      );
+      const events: { error: Error }[] = [];
+      const client = createClient("sdk-key", {
+        logger,
+        connection: { timeout: 5_000 },
+        hooks: { connectionError: (event) => events.push(event) },
+      });
+
+      vi.useFakeTimers();
+      await client.initialize();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.error.message).toMatch(/401/);
+      client.dispose();
+    });
+
+    test("logs an error naming the status and the next wait when its server SDK key is rejected", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      server.use(
+        http.post(SSE_URL, () => HttpResponse.text("Unauthorized", { status: 401 })),
+        http.post(TELEMETRY_URL, () => new Response(null, { status: 204 })),
+      );
+      const spiedLogger = createStubbedLogger();
+      const error = vi.spyOn(spiedLogger, "error");
+      const client = createClient("sdk-key", { logger: spiedLogger, connection: { timeout: 5_000 } });
+
+      vi.useFakeTimers();
+      await client.initialize();
+
+      const loggedErrors = error.mock.calls.flat().filter((argument) => argument instanceof Error);
+      expect(loggedErrors[0]?.message).toMatch(/401/);
+      expect(loggedErrors[0]?.message).toMatch(/30 seconds/);
       client.dispose();
     });
 

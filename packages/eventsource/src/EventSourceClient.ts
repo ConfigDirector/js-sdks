@@ -236,6 +236,9 @@ export class EventSourceClient {
 
     this._readyState = ReadyState.CONNECTING;
     let delay = this._calculateReconnectDelay(reconnectionState);
+    if (this.abortController.signal.aborted) {
+      return;
+    }
 
     if (!Number.isFinite(delay) || delay < 1 || delay > 1_000 * 60 * 60) {
       this._onError(

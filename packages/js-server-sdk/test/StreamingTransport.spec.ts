@@ -3,7 +3,14 @@ import { setupServer } from "msw/node";
 import { http, HttpResponse } from "msw";
 import { StreamingTransport } from "../src/StreamingTransport";
 import type { Transport } from "../src/types";
-import { sleep, SSE_URL, BASE_URL, HEARTBEAT_URL, createStubbedLogger } from "./helpers";
+import {
+  sleep,
+  SSE_URL,
+  BASE_URL,
+  HEARTBEAT_URL,
+  createStubbedLogger,
+  waitOnTheRealClock,
+} from "./helpers";
 
 const buildResponse = (stream: ReadableStream) => {
   return new Response(stream, {
@@ -19,13 +26,42 @@ const message = (data: any) => {
   return new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`);
 };
 
-const createTransport = () =>
+const createTransport = (logger = createStubbedLogger()) =>
   new StreamingTransport({
     serverSdkKey: "sdk-key",
     baseUrl: new URL(BASE_URL),
     metaContext: { sdkName: "js-server-sdk", sdkVersion: "__VERSION__" },
-    logger: createStubbedLogger(),
+    logger,
   });
+
+const fullBundle = {
+  environmentId: "10000000-0000-0000-0000-000000000000",
+  projectId: "20000000-0000-0000-0000-000000000000",
+  kind: "full",
+  configs: {},
+};
+
+const openStream = () =>
+  buildResponse(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(message(fullBundle));
+      },
+    }),
+  );
+
+const streamThatCloses = () =>
+  buildResponse(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(message(fullBundle));
+        controller.close();
+      },
+    }),
+  );
+
+const RANDOM_FRACTION_OF_THE_SHORTEST_WAIT = 0;
+const RANDOM_FRACTION_OF_THE_LONGEST_WAIT = 1 - Number.EPSILON;
 
 const server = setupServer();
 
@@ -43,6 +79,7 @@ describe("StreamingTransport", () => {
   afterEach(() => {
     transport?.dispose();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   describe("connect", () => {
@@ -215,7 +252,7 @@ describe("StreamingTransport", () => {
       expect(transport.isConnected).toBe(false);
     });
 
-    test("emits connectionError when a reconnect attempt fails with a fatal status", async () => {
+    test("emits connectionError when a reconnect attempt is rejected", async () => {
       let callCount = 0;
       server.use(
         http.post(SSE_URL, () => {
@@ -280,13 +317,13 @@ describe("StreamingTransport", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    test("stops the heartbeat and the connect timeout when the connection fails fatally", async () => {
+    test("keeps only the heartbeat and the next attempt scheduled when the connection is rejected", async () => {
       server.use(http.post(SSE_URL, () => HttpResponse.text("Unauthorized", { status: 401 })));
 
       vi.useFakeTimers();
       await expect(transport.connect(5000)).rejects.toThrow(/401/);
 
-      expect(vi.getTimerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(2);
     });
 
     test("closes an existing connection before reconnecting", async () => {
@@ -307,6 +344,391 @@ describe("StreamingTransport", () => {
       await transport.connect(5000);
 
       expect(closeSpy).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("after a rejected connection", () => {
+    test("connects on the retry once the rejection wait has passed", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 1 ? HttpResponse.text("Unauthorized", { status: 401 }) : openStream();
+        }),
+      );
+      const bundles: unknown[] = [];
+      transport.on("configBundleReceived", (bundle) => bundles.push(bundle));
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(30_000);
+      vi.useRealTimers();
+
+      await waitOnTheRealClock(() => expect(bundles).toEqual([fullBundle]));
+      expect(transport.isConnected).toBe(true);
+      expect(callCount).toBe(2);
+    });
+
+    test("does not retry before the shortest wait of the first step", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(29_999);
+
+      expect(callCount).toBe(1);
+    });
+
+    test("does not retry before the longest wait of the first step when the spread lands there", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_LONGEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(59_998);
+      expect(callCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+    });
+
+    test("waits the second step after a second rejection in a row", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(callCount).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+    });
+
+    test("names the status and the next wait in the error", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      server.use(http.post(SSE_URL, () => HttpResponse.text("Not found", { status: 404 })));
+
+      const connection = transport.connect(5000);
+
+      await expect(connection).rejects.toThrow(/404/);
+      await expect(connection).rejects.toThrow(/30 seconds/);
+    });
+
+    test("emits connectionError once for a run of rejections", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+      const errors: Error[] = [];
+      transport.on("connectionError", (error: Error) => errors.push(error));
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(errors).toHaveLength(1);
+    });
+
+    test("logs one warning naming the status and the next wait for a later rejection of the run", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+      const logger = createStubbedLogger();
+      const warn = vi.spyOn(logger, "warn");
+      transport = createTransport(logger);
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+
+      await waitOnTheRealClock(() => expect(warn).toHaveBeenCalledTimes(1));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("401"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("1 minute"));
+    });
+
+    test("emits connectionError again for a rejection that follows a connection", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 2 ? streamThatCloses() : HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+      const errors: Error[] = [];
+      transport.on("connectionError", (error: Error) => errors.push(error));
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+
+      await waitOnTheRealClock(() => expect(errors).toHaveLength(2));
+    });
+
+    test("starts at the first step again for a rejection that follows a connection", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 2 ? streamThatCloses() : HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(callCount).toBe(3);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(4));
+    });
+
+    test("sends a request at once when connect is called during the wait", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 1 ? HttpResponse.text("Unauthorized", { status: 401 }) : openStream();
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await transport.connect(5000);
+
+      expect(callCount).toBe(2);
+      expect(transport.isConnected).toBe(true);
+    });
+
+    test("reports in full a rejected connect that was called during the wait", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      server.use(http.post(SSE_URL, () => HttpResponse.text("Unauthorized", { status: 401 })));
+      const errors: Error[] = [];
+      transport.on("connectionError", (error: Error) => errors.push(error));
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+
+      expect(errors).toHaveLength(2);
+    });
+
+    test("counts a rejected connect called during the wait as the next rejection of the run", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(callCount).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+    });
+
+    test("sends no further request when it is closed from a connectionError handler", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+      transport.on("connectionError", () => transport.close());
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(callCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test("leaves no retry of the rejected connection behind when a connectionError handler connects again", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return callCount === 1 ? HttpResponse.text("Unauthorized", { status: 401 }) : openStream();
+        }),
+      );
+      let connectionFromTheHandler: Promise<unknown> | undefined;
+      transport.on("connectionError", () => {
+        connectionFromTheHandler = transport.connect(5000);
+      });
+
+      vi.useFakeTimers();
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await connectionFromTheHandler;
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(callCount).toBe(2);
+    });
+
+    test("reports in full a rejected connect whose answer arrives after the connect timeout", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, async () => {
+          callCount++;
+          if (callCount === 2) {
+            await sleep(200);
+          }
+          return HttpResponse.text("Unauthorized", { status: 401 });
+        }),
+      );
+      const errors: Error[] = [];
+      transport.on("connectionError", (error: Error) => errors.push(error));
+
+      await expect(transport.connect(5000)).rejects.toThrow("Connection failed with status: 401");
+      await transport.connect(50);
+      expect(errors).toHaveLength(1);
+
+      await vi.waitFor(() => expect(errors).toHaveLength(2));
+      expect(errors[1]?.message).toMatch(/1 minute/);
+    });
+  });
+
+  describe("after a failure that is not a rejection", () => {
+    test("does not reconnect before the shortest wait of the first step", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unavailable", { status: 503 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      void transport.connect(5000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(1));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(callCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+    });
+
+    test("does not reconnect before the longest wait of the first step when the spread lands there", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_LONGEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unavailable", { status: 503 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      void transport.connect(5000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(1));
+      await vi.advanceTimersByTimeAsync(1_998);
+      expect(callCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+    });
+
+    test("waits the second step after a second failure in a row", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unavailable", { status: 503 });
+        }),
+      );
+
+      vi.useFakeTimers();
+      void transport.connect(5000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(1));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(callCount).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnTheRealClock(() => expect(callCount).toBe(3));
+    });
+
+    test("emits no connectionError after a 503", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(RANDOM_FRACTION_OF_THE_SHORTEST_WAIT);
+      let callCount = 0;
+      server.use(
+        http.post(SSE_URL, () => {
+          callCount++;
+          return HttpResponse.text("Unavailable", { status: 503 });
+        }),
+      );
+      const errors: Error[] = [];
+      transport.on("connectionError", (error: Error) => errors.push(error));
+
+      vi.useFakeTimers();
+      void transport.connect(5000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(1));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() => expect(callCount).toBe(2));
+
+      expect(errors).toHaveLength(0);
     });
   });
 
