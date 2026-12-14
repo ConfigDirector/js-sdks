@@ -14,6 +14,7 @@ import {
   TELEMETRY_REPORT_SIZE_LIMIT_BYTES,
   boundTelemetryReport,
 } from "@shared/telemetry/telemetry-report-size-limit";
+import { sentContextOf } from "../sent-context";
 
 const KEEPALIVE_QUOTA_BYTES = 64 * 1_024;
 const LARGEST_BODY_SENT_WITH_KEEPALIVE_BYTES = KEEPALIVE_QUOTA_BYTES / 2;
@@ -67,7 +68,7 @@ export class ClientEventReporter implements EventReporter {
         appName: this.metaContext.appName,
         appVersion: this.metaContext.appVersion,
       },
-      context,
+      context: context ? sentContextOf(context) : undefined,
       discreteEvents,
       aggregatedEvents,
       droppedEvents,

@@ -429,6 +429,60 @@ describe("ConfigDirectorClient", () => {
     });
   });
 
+  describe("the context sent to ConfigDirector", () => {
+    const customer = {
+      id: "customer-1",
+      kind: "customer",
+      name: "Ada",
+      traits: { plan: "pro" },
+      anonymous: false,
+      email: "ada@example.com",
+    };
+
+    test("connects with only the id, kind, name, traits and anonymous of a context that carries other properties", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }]]);
+      client = createClient("sdk-key", { logger });
+
+      await client.initialize(customer);
+
+      const payloads = (await commands.mswGetPayloads()) as { givenContext: unknown }[];
+      expect(payloads.map((payload) => payload.givenContext)).toEqual([
+        { id: "customer-1", kind: "customer", name: "Ada", traits: { plan: "pro" }, anonymous: false },
+      ]);
+    });
+
+    test("polls with only the id, kind, name, traits and anonymous of a context that carries other properties", async () => {
+      await commands.mswUseHandlers({ url: POLL_URL, responseBody: full({}, "2024-01-01T00:00:00.000Z") });
+      client = createClient("sdk-key", { logger, connection: { mode: "polling" } });
+
+      await client.initialize(customer);
+
+      const payloads = (await commands.mswGetPayloads()) as { givenContext: unknown }[];
+      expect(payloads.map((payload) => payload.givenContext)).toEqual([
+        { id: "customer-1", kind: "customer", name: "Ada", traits: { plan: "pro" }, anonymous: false },
+      ]);
+    });
+
+    test("connects with a context given with only an id without adding a kind, name, traits or anonymous", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }]]);
+      client = createClient("sdk-key", { logger });
+
+      await client.initialize({ id: "customer-1" });
+
+      const payloads = (await commands.mswGetPayloads()) as { givenContext: unknown }[];
+      expect(payloads.map((payload) => payload.givenContext)).toEqual([{ id: "customer-1" }]);
+    });
+
+    test("returns the object it was given as its context after initializing, other properties included", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }]]);
+      client = createClient("sdk-key", { logger });
+
+      await client.initialize(customer);
+
+      expect(client.context).toBe(customer);
+    });
+  });
+
   describe("isInitializing", () => {
     test("is false again after a fatal connection error", async () => {
       await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);

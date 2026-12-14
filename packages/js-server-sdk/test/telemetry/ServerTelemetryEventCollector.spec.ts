@@ -268,6 +268,25 @@ describe("ServerTelemetryEventCollector", () => {
       expect(capturedPayloads[0].discreteEvents.capturedContexts).toEqual([{ id: "user-id", kind: "user" }]);
     });
 
+    test("captures only the id, kind, name and traits of a context that carries other properties", async () => {
+      const collector = createCollector();
+      const customer = {
+        id: "customer-1",
+        kind: "customer",
+        name: "Ada",
+        traits: { plan: "pro" },
+        anonymous: false,
+        email: "ada@example.com",
+      };
+      collector.evaluatedConfig({ ...basePayload, context: customer });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(capturedPayloads[0].discreteEvents.capturedContexts).toEqual([
+        { id: "customer-1", kind: "customer", name: "Ada", traits: { plan: "pro" } },
+      ]);
+    });
+
     test("captures a user context and a device context that share an identifier separately, with their kinds", async () => {
       const collector = createCollector();
       collector.evaluatedConfig({ ...basePayload, context: { id: "42" } });

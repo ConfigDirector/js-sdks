@@ -48,7 +48,12 @@ export class ServerTelemetryEventCollector
     const context = payload.context ?? undefined;
     const { contextKind, contextIdentifier: contextId } = reportedContextOf(context);
     if (contextId) {
-      const capturedContext = { ...context, kind: contextKind };
+      const capturedContext = {
+        id: contextId,
+        kind: contextKind,
+        name: context?.name,
+        traits: context?.traits,
+      };
       const passedSizeLimit = firstSizeLimitPassedBy(capturedContext);
       if (passedSizeLimit === undefined) {
         this.contexts.set(`${contextKind}:${contextId}`, capturedContext);

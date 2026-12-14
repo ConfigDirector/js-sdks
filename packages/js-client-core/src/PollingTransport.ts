@@ -11,6 +11,7 @@ import { AbstractPollingTransport } from "@shared/transport/AbstractPollingTrans
 import { fetchWithTimeout } from "@shared/fetchWithTimeout";
 import type { UrlLike } from "@shared/url";
 import { CLIENT_DEFAULT_POLLING_INTERVAL_SECONDS } from "@shared/constants";
+import { sentContextOf } from "./sent-context";
 
 export class PollingTransport extends AbstractPollingTransport implements Transport {
   protected pollingIntervalSeconds: number;
@@ -91,7 +92,7 @@ export class PollingTransport extends AbstractPollingTransport implements Transp
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            givenContext: context,
+            givenContext: sentContextOf(context),
             metaContext: this.options.metaContext,
             clientSdkKey: this.options.clientSdkKey,
             instanceId: clientSession.instanceId,

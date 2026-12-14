@@ -10,6 +10,7 @@ import { ConfigDirectorConnectionError } from "./errors";
 import { createEventSourceClient } from "@eventsource/index";
 import type { EventSourceClient } from "@eventsource/EventSourceClient";
 import type { UrlLike } from "@shared/url";
+import { sentContextOf } from "./sent-context";
 
 export class StreamingTransport implements Transport {
   private logger: ConfigDirectorLogger;
@@ -43,7 +44,7 @@ export class StreamingTransport implements Transport {
         headers: { "Content-Type": "application/json" },
         fetch: this.options.fetch,
         body: JSON.stringify({
-          givenContext: context,
+          givenContext: sentContextOf(context),
           metaContext: this.options.metaContext,
           clientSdkKey: this.options.clientSdkKey,
           instanceId: clientSession.instanceId,

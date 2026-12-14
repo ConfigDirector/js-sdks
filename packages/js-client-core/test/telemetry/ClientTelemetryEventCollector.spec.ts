@@ -377,6 +377,32 @@ describe("ClientTelemetryEventCollector", () => {
       expect((payloads[0] as EventReport).context).toEqual({ id: "42", kind: "device" });
     });
 
+    test("includes only the id, kind, name, traits and anonymous of a context that carries other properties", async () => {
+      collector = createCollector();
+      const customer = {
+        id: "customer-1",
+        kind: "customer",
+        name: "Ada",
+        traits: { plan: "pro" },
+        anonymous: false,
+        email: "ada@example.com",
+      };
+      await collector.updateContext(customer);
+      collector.evaluatedConfig(baseEvent);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitForPayloadCount(1);
+
+      const payloads = await commands.mswGetPayloads();
+      expect((payloads[0] as EventReport).context).toEqual({
+        id: "customer-1",
+        kind: "customer",
+        name: "Ada",
+        traits: { plan: "pro" },
+        anonymous: false,
+      });
+    });
+
     test("sends no context when context has not been set", async () => {
       collector = createCollector();
       collector.evaluatedConfig(baseEvent);
