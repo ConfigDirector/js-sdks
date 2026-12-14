@@ -1,5 +1,5 @@
 import { Emitter } from "./Emitter";
-import { StreamingTransport } from "./StreamingTransport";
+import { RetriedConnectionRejectionError, StreamingTransport } from "./StreamingTransport";
 import { OfflineTransport } from "./OfflineTransport";
 import { planConnection, type ConnectionPlan, type LiveConnectionMode } from "./connection-plan";
 import { getRequestedType, parseConfigValue } from "../../shared/src/value-parser";
@@ -96,6 +96,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
   private readyOrClosedSignal = createReadyOrClosedSignal();
   private currentContext?: ConfigDirectorContext;
   private submittedContext?: ConfigDirectorContext;
+  private submittedContextAwaitsAdoption = false;
   private latestConnectAttempt = 0;
   private readonly connectionPlan: ConnectionPlan;
   private clientSession: Promise<ClientSession>;
@@ -174,6 +175,10 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
 
     this.transport.on("connectionError", (error: Error) => {
       this.initializing = false;
+      const transportRetriesWithTheSubmittedContext = error instanceof RetriedConnectionRejectionError;
+      if (transportRetriesWithTheSubmittedContext && this.submittedContextAwaitsAdoption) {
+        this.adoptSubmittedContext();
+      }
       this.logger.error(
         "[ConfigDirectorClient] The connection was rejected.",
         error,
@@ -418,6 +423,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     const attempt = ++this.latestConnectAttempt;
     const readyOrClosed = this.readyOrClosedSignal.raised;
     this.submittedContext = context;
+    this.submittedContextAwaitsAdoption = true;
     if (caller === "initialization") {
       this.startCachedValuesAdoption();
     }
@@ -438,7 +444,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
       const startTime = new Date().getTime();
       await this.transport.connect(context ?? {}, this.timeout, caller);
       if (attempt === this.latestConnectAttempt) {
-        this.adoptContext(context);
+        this.adoptSubmittedContext();
       }
 
       const elapsedTime = new Date().getTime() - startTime;
@@ -459,6 +465,11 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
       }
       this.logger.error(`[ConfigDirectorClient] An error occurred during ${caller}: `, error);
     }
+  }
+
+  private adoptSubmittedContext() {
+    this.submittedContextAwaitsAdoption = false;
+    this.adoptContext(this.submittedContext);
   }
 
   private adoptContext(context: ConfigDirectorContext | undefined) {

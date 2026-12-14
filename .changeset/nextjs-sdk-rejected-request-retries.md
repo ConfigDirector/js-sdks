@@ -8,4 +8,6 @@ The first rejection in a row is reported as before: `initialize` returns at once
 
 On the server, while it waits to retry, the client holds a timer that keeps a Node.js process running, as it already did after a network failure.
 
+In the browser, a rejected `initialize` or `updateContext` takes its context on before `connectionError` fires, as a call that timed out already takes it on: `context` returns the new context, `contextUpdated` fires, and the retries carry it.
+
 Every wait before a new streaming connection attempt, after a rejection or after any other failure, is now a random length between half its step and the whole step, so clients that lost their connection together do not all come back together: the first reconnect after a network failure comes after 1 to 2 seconds where it came after exactly 2.

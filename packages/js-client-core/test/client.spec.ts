@@ -2274,6 +2274,110 @@ describe("ConfigDirectorClient", () => {
       expect(events[1]?.error.message).toMatch(/1 minute/);
     });
 
+    test("takes on the context of a rejected initialize", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const updatedContexts: unknown[] = [];
+      client.on("contextUpdated", (event) => updatedContexts.push(event.context));
+
+      await client.initialize({ id: "user-1" });
+
+      expect(client.context).toEqual({ id: "user-1" });
+      expect(updatedContexts).toEqual([{ id: "user-1" }]);
+    });
+
+    test("takes on the context of a rejected context update", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }], { status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      await client.initialize({ id: "user-1" });
+      const updatedContexts: unknown[] = [];
+      client.on("contextUpdated", (event) => updatedContexts.push(event.context));
+
+      await client.updateContext({ id: "user-2" });
+
+      expect(client.context).toEqual({ id: "user-2" });
+      expect(updatedContexts).toEqual([{ id: "user-2" }]);
+    });
+
+    test("holds the context of a rejected context update by the time connectionError fires", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }], { status: 401 }]);
+      const rejectedClient = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      client = rejectedClient;
+      await rejectedClient.initialize({ id: "user-1" });
+      const contextsHeldAtConnectionError: unknown[] = [];
+      rejectedClient.on("connectionError", () => contextsHeldAtConnectionError.push(rejectedClient.context));
+
+      await rejectedClient.updateContext({ id: "user-2" });
+
+      expect(contextsHeldAtConnectionError).toEqual([{ id: "user-2" }]);
+    });
+
+    test("takes on no context after it is closed from a connectionError handler", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      const closedClient = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      client = closedClient;
+      const eventsAfterClose: string[] = [];
+      closedClient.on("connectionError", () => {
+        void closedClient.close();
+        closedClient.on("contextUpdated", () => eventsAfterClose.push("contextUpdated"));
+      });
+
+      await closedClient.initialize({ id: "user-1" });
+
+      expect(eventsAfterClose).toEqual([]);
+    });
+
+    test("fires no contextUpdated when a reconnect is rejected after a connection", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [[{ data: full() }], { status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const updatedContexts: unknown[] = [];
+      const connectionErrors: unknown[] = [];
+      client.on("contextUpdated", (event) => updatedContexts.push(event.context));
+      client.on("connectionError", (event) => connectionErrors.push(event));
+
+      await client.initialize({ id: "user-1" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitOnTheRealClock(() => expect(connectionErrors).toHaveLength(1));
+
+      expect(updatedContexts).toEqual([{ id: "user-1" }]);
+    });
+
+    test("reports the context of a rejected initialize to telemetry", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      vi.mocked(telemetryClient.updateContext).mockClear();
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize({ id: "user-1" });
+
+      expect(vi.mocked(telemetryClient.updateContext).mock.calls).toEqual([[{ id: "user-1" }]]);
+    });
+
+    test("resumes the network with the context of a rejected initialize", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+
+      await client.initialize({ id: "user-1" });
+      client.pauseNetwork();
+      await client.resumeNetwork();
+
+      const payloads = (await commands.mswGetPayloads()) as { givenContext: unknown }[];
+      expect(payloads.map((payload) => payload.givenContext)).toEqual([{ id: "user-1" }, { id: "user-1" }]);
+    });
+
+    test("fires contextUpdated once when the retry of a rejected initialize is accepted", async () => {
+      await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }, [{ data: configSetAfterRecovery }]]);
+      client = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });
+      const updatedContexts: unknown[] = [];
+      client.on("contextUpdated", (event) => updatedContexts.push(event.context));
+
+      await client.initialize({ id: "user-1" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await waitOnTheRealClock(() => expect(client.isReady).toBe(true));
+
+      expect(client.context).toEqual({ id: "user-1" });
+      expect(updatedContexts).toEqual([{ id: "user-1" }]);
+    });
+
     test("sends no further request once it is disposed from a connectionError handler", async () => {
       await commands.mswUseSseHandler(SSE_URL, [{ status: 401 }]);
       const disposedClient = createClient("sdk-key", { logger, connection: { timeout: 5_000 } });

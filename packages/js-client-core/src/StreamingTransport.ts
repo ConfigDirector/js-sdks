@@ -17,6 +17,14 @@ import {
 } from "@shared/transport/retry-of-a-failed-request";
 import { sentContextOf } from "./sent-context";
 
+export class RetriedConnectionRejectionError extends ConfigDirectorConnectionError {
+  constructor(message: string, status: number) {
+    super(message, status);
+
+    Object.setPrototypeOf(this, RetriedConnectionRejectionError.prototype);
+  }
+}
+
 export class StreamingTransport implements Transport {
   private logger: ConfigDirectorLogger;
   private eventSource: EventSourceClient | undefined;
@@ -130,9 +138,9 @@ export class StreamingTransport implements Transport {
   private rejectionError(
     responseStatus: number | undefined,
     waitMilliseconds: number,
-  ): ConfigDirectorConnectionError {
+  ): RetriedConnectionRejectionError {
     const message = `Connection failed with status: ${responseStatus}. The client will try again in ${waitInWords(waitMilliseconds)}.`;
-    return new ConfigDirectorConnectionError(message, responseStatus ?? 0);
+    return new RetriedConnectionRejectionError(message, responseStatus ?? 0);
   }
 
   private logReconnectAttempt(attempt: number, waitMilliseconds: number) {

@@ -284,9 +284,10 @@ export interface ConfigDirectorClient extends EventProvider<ClientEvents> {
    * Returns the current context the client is configured with, or undefined if there is no context,
    * including after a context with an invalid kind was ignored.
    *
-   * Note that the value returned does not updated immediately after calling {@link updateContext}. Only
-   * once the underlying connection was successful or timed out, the current context is updated. This is
-   * because while the context update is in progress, configs are still evaluated on the previous context.
+   * Note that the value returned is not updated immediately after calling {@link updateContext}. Only
+   * once the underlying connection was successful, timed out or, while streaming, was rejected, the
+   * current context is updated. This is because while the context update is in progress, configs are
+   * still evaluated on the previous context.
    *
    */
   get context(): ConfigDirectorContext | undefined;
