@@ -1,5 +1,26 @@
 # @configdirector/react-web-sdk
 
+## 1.13.0
+
+### Minor Changes
+
+- A streaming connection or a poll that ConfigDirector rejects, meaning it answers with a 4xx status other than 429 such as a 401 for a client SDK key it does not accept or a 404, no longer ends the connection for the life of the client. The client now keeps retrying on a rejection schedule whose steps are 1, 2, 4, 8, 16 and 32 minutes, then 60 minutes every time, counted by the rejections in a row, and it starts over at the first step once a connection or a poll succeeds. In polling mode the next poll after a rejected one waits the longer of the polling interval and the rejection wait, and polling returns to its interval once a poll is accepted. When a retry is accepted the client becomes ready and `clientReady` fires, so an application recovers without a restart once the cause is repaired.
+
+  The first rejection in a row is reported as before: `initialize` returns at once with the client not ready, `isInitializing` turns `false`, an error is logged and `connectionError` fires. The error message now names the status and the next wait, for example 'Connection failed with status: 401. The client will try again in 45 seconds.', where it said the error was unrecoverable. In polling mode the message still carries ConfigDirector's answer in parentheses, no longer starts with 'Connection failed with error: ConfigDirectorConnectionError:', and the error now has its `status`. Each later rejection in a row logs one warning naming the next wait and fires no event; a rejection that follows a successful connection is reported in full again. Calling `initialize` again, updating the context or resuming the network tries at once, and a rejection of that attempt is reported in full and counts as the next rejection in a row.
+
+  While streaming, a rejected `initialize` or `updateContext` takes its context on before `connectionError` fires, as a call that timed out already takes it on: `context` returns the new context, `contextUpdated` fires, and the retries carry it.
+
+  Every wait before a new streaming connection attempt, after a rejection or after any other failure, is now a random length between half its step and the whole step, so clients that lost their connection together do not all come back together: the first reconnect after a network failure comes after 1 to 2 seconds where it came after exactly 2.
+
+  A telemetry report that ConfigDirector rejects, meaning it answers with a 4xx status other than 413 and 429, no longer ends telemetry for the life of the client. The client now pauses telemetry for the wait of the same schedule, counted by the rejected reports in a row: it discards the telemetry it holds, collects and sends nothing during the pause, then collects again and reports at its next flush. The count starts over once a report is accepted. Evaluations and tracked events during a pause are not reported and are not counted as dropped. Each rejected report logs one warning naming the pause, for example 'A telemetry report was rejected with status 401. Telemetry is paused for 45 seconds.' A report rejected while the client is closing logs the warning without a pause. In the browser a report whose request fails with a `TypeError` or a `NotAllowedError`, as it does for an answer without CORS headers or a lost network, pauses telemetry the same way where it ended it, and the warning names the error in place of a status.
+
+- The SDK now computes the ids it reports to ConfigDirector for in-code default values, and the digest of the client SDK key it keeps with the values on the device, with SHA-384 instead of SHA-256. The `localStorage` key the values are kept under by default changes with the digest. The entry kept under the former key is neither read nor removed, so a browser that cannot connect on its first start after the upgrade serves in-code default values until it connects once; an entry kept by a `caching.provider` of your own carries the former digest and is removed as unreadable, with the same effect. ConfigDirector resolves ids reported under either algorithm, so nothing changes in what you call or in the values served.
+- A telemetry report is now bounded at 10,485,760 bytes, the most ConfigDirector accepts, the same way the server SDK bounds its reports: a report fills up with the tracked events first, then the evaluations, and the evaluations that do not fit are dropped at that flush and counted in the report's dropped counts, with one warning per report naming how many were left out. A report of this SDK holds at most 1,000 tracked events and 1,000 evaluations, so it stays well under the limit and is sent exactly as before; the bound is a safeguard shared with the server SDK.
+
+### Patch Changes
+
+- The SDK now sends ConfigDirector only the `id`, `kind`, `name`, `traits` and `anonymous` of your context: when it connects, at each poll and in each telemetry report. Until now it sent the whole object it was given, so an object with more properties passed as the context, such as your application's own user record, sent every one of them from the browser to ConfigDirector, which ignored them. The context the client keeps, evaluates with and returns to your code is still the object you gave it.
+
 ## 1.12.0
 
 ### Minor Changes
