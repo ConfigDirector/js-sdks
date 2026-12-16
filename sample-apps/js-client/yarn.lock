@@ -160,10 +160,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@configdirector/client-sdk@npm:^1.12.0":
-  version: 1.12.0
-  resolution: "@configdirector/client-sdk@npm:1.12.0"
-  checksum: 10c0/81307fd0537ba5ecb71e7f175b8048f9125b5b46d25eebfba966cda2e8e438337c2ed84b10c894535f0904a65fcc169f623f2d264e58af9ba34fef8756f498ee
+"@configdirector/client-sdk@npm:^1.13.0":
+  version: 1.13.0
+  resolution: "@configdirector/client-sdk@npm:1.13.0"
+  checksum: 10c0/782881b4826dd2a323a5da45283309122ec5b46cc87275c48f9e908e2d3e619448004f04bbe2d6d7ec21b9d8385d7c06efde503cfd83f9fdc3b0af19617e8fa2
   languageName: node
   linkType: hard
 
@@ -172,7 +172,7 @@ __metadata:
   resolution: "@configdirector/js-client-sample-app@workspace:."
   dependencies:
     "@amplitude/analytics-browser": "npm:^2.49.2"
-    "@configdirector/client-sdk": "npm:^1.12.0"
+    "@configdirector/client-sdk": "npm:^1.13.0"
     "@types/jsdom": "npm:^30"
     jsdom: "npm:^30.1.1"
     mixpanel-browser: "npm:^2.85.0"

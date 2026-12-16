@@ -1370,7 +1370,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@configdirector/react-native-sample-app@workspace:."
   dependencies:
-    "@configdirector/react-native-sdk": "npm:^1.12.0"
+    "@configdirector/react-native-sdk": "npm:^1.13.0"
     "@expo/vector-icons": "npm:^15.1.1"
     "@react-native/jest-preset": "npm:^0.86.3"
     "@testing-library/react-native": "npm:^14.0.1"
@@ -1404,9 +1404,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@configdirector/react-native-sdk@npm:^1.12.0":
-  version: 1.12.0
-  resolution: "@configdirector/react-native-sdk@npm:1.12.0"
+"@configdirector/react-native-sdk@npm:^1.13.0":
+  version: 1.13.0
+  resolution: "@configdirector/react-native-sdk@npm:1.13.0"
   dependencies:
     "@noble/hashes": "npm:^2.2.0"
   peerDependencies:
@@ -1419,7 +1419,7 @@ __metadata:
       optional: true
     expo:
       optional: true
-  checksum: 10c0/0ff17484b7331c0ee395b1f40d092437143d17b7cf6745dc5d8abebd93c240e2c5d7ccaddf0666636fcb62584d926a193de418528f0a6ae3f499d9e33d13e9eb
+  checksum: 10c0/bafbbf16b05b79d28c059cf0a117f51b494c76bc7f9c19272e19557fe83840e9c8682ccac91a5d462c5b7db926afdf49421b57e70ae65c5b8d062f3309114aea
   languageName: node
   linkType: hard
 
