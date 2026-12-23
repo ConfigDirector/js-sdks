@@ -14,8 +14,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/prepare-release-build
-        with:
-          needs_playwright: 'true'
 
       - run: yarn release
         working-directory: ./packages/react-native-sdk

@@ -21,16 +21,9 @@ jobs:
       - name: yarn install
         run: yarn install
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      - uses: ./.github/actions/install-playwright-chromium
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
-
-      - name: yarn playwright install
-        run: yarn playwright install --with-deps
-        timeout-minutes: 10
-        working-directory: ./packages/js-client-core
+          working_directory: ./packages/js-client-core
 
       - name: yarn build
         run: yarn build
@@ -60,16 +53,9 @@ jobs:
         run: yarn install
         working-directory: ./artifact-tests
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      - uses: ./.github/actions/install-playwright-chromium
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('artifact-tests/yarn.lock') }}
-
-      - name: yarn playwright install
-        run: yarn playwright install chromium --with-deps
-        timeout-minutes: 10
-        working-directory: ./artifact-tests
+          working_directory: ./artifact-tests
 
       - name: yarn ci:test
         run: yarn ci:test
@@ -138,16 +124,9 @@ jobs:
       - name: Generate Nuxt types
         run: yarn workspace @configdirector/nuxt-sdk exec nuxt prepare
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      - uses: ./.github/actions/install-playwright-chromium
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
-
-      - name: yarn playwright install
-        run: yarn playwright install --with-deps
-        timeout-minutes: 10
-        working-directory: ./packages/nuxt-sdk
+          working_directory: ./packages/nuxt-sdk
 
       - name: Run nuxt-sdk tests against Nuxt 3
         run: yarn workspace @configdirector/nuxt-sdk ci:test
