@@ -38,6 +38,11 @@ const resolutionDetailsByReason: { [R in EvaluationReason]: ResolutionDetailsFor
     variant: variantOf(evaluation),
     reason: StandardResolutionReasons.DEFAULT,
   }),
+  "prerequisite-not-met": (evaluation) => ({
+    value: evaluation.value,
+    variant: variantOf(evaluation),
+    reason: StandardResolutionReasons.DEFAULT,
+  }),
   cached: (evaluation) => ({
     value: evaluation.value,
     variant: variantOf(evaluation),

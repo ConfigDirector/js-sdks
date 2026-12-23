@@ -51,7 +51,9 @@ export interface ConfigDirectorLogMessageDecorator {
  * and `cached` a value kept on the device while a client SDK waits for live values.
  * `rollout-skipped-no-identifier` returns the default targeting rule value: a server SDK skipped a
  * percentage rollout because the context has no `id` to place it in a share, and no rule after
- * the rollout applied. `value-missing`
+ * the rollout applied. `prerequisite-not-met` returns the not-met value because the context does
+ * not meet the config's prerequisites: server SDKs report it, and client SDKs report `found-match`
+ * for a value ConfigDirector evaluated for them. `value-missing`
  * returns the in-code default value because the config has no value. Every other reason returns the
  * in-code default value because of an error: the config does not exist (`config-state-missing`), no
  * values have arrived yet (`client-not-ready`), or the value cannot be read as the type of the in-code
@@ -60,6 +62,7 @@ export interface ConfigDirectorLogMessageDecorator {
 export type EvaluationReason =
   | "found-match"
   | "rollout-skipped-no-identifier"
+  | "prerequisite-not-met"
   | "config-state-missing"
   | "client-not-ready"
   | "type-mismatch"
