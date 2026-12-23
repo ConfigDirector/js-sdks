@@ -20,6 +20,9 @@ contract, which every ConfigDirector implementation is checked against.
   the same with the reason and the trace of how the value was reached: each rule's outcome, each
   checked condition with what it resolved to, and the rollout share a context landed in.
   `evaluate` is `explain` without the reason and the trace, so the two cannot disagree.
+  A config's prerequisites are checked before its rules, against the configs passed as
+  `configsById`: a context that fails one is served the config's not-met value, and `explain`
+  reports each prerequisite with the explanation of the config it tests.
 - `ConditionEvaluator`: decides whether one condition holds for a context; `explain` also says
   what the condition was compared against.
 - `assignPercentage`: the bucketing hash behind percentage rollouts.

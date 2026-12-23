@@ -7,9 +7,12 @@ import type {
   ConditionExplanation,
   ConditionalRule,
   Config,
+  ConfigsById,
   EvaluationContext,
   ConfigState,
   Percentage,
+  Prerequisite,
+  PrerequisiteExplanation,
   Rule,
   ConfigDirectorLogger,
   EvaluationExplanation,
@@ -46,6 +49,36 @@ type WalkedRule = {
   serving: RuleServing;
 };
 
+const notEvaluatedRuleExplanation = (rule: Rule): RuleExplanation => ({
+  ruleId: rule.id,
+  outcome: "not-evaluated",
+  conditions: [],
+  bucket: undefined,
+});
+
+type CheckedPrerequisites = {
+  everyPrerequisiteIsMet: boolean;
+  explanations: PrerequisiteExplanation[];
+};
+
+const LONGEST_PREREQUISITE_CHAIN = 5;
+const FIRST_CHAIN_POSITION = 1;
+
+const servedValueMeets = (prerequisite: Prerequisite, servedValue: string | undefined): boolean => {
+  if (servedValue == null) {
+    return false;
+  }
+  const servedValueIsListed = prerequisite.targetValues.includes(servedValue);
+  switch (prerequisite.operator.toLowerCase()) {
+    case "is one of":
+      return servedValueIsListed;
+    case "is not one of":
+      return !servedValueIsListed;
+    default:
+      return false;
+  }
+};
+
 const servedVariation = (config: Config, variationId: string | undefined): ConfigState["variation"] => {
   if (variationId === undefined) {
     return undefined;
@@ -76,8 +109,13 @@ export class ConfigEvaluator {
     this.logger = logger;
   }
 
-  public evaluate(config: Config, context?: EvaluationContext, segments?: Segments): ConfigState {
-    return servedConfigState(config, this.explain(config, context, segments));
+  public evaluate(
+    config: Config,
+    context?: EvaluationContext,
+    segments?: Segments,
+    configsById?: ConfigsById,
+  ): ConfigState {
+    return servedConfigState(config, this.explain(config, context, segments, configsById));
   }
 
   /**
@@ -90,12 +128,59 @@ export class ConfigEvaluator {
    * the value, its value ID, its variation and the rollout share that served it kept, so the two
    * cannot disagree. `segments` is the payload's segments map, which a segment condition looks
    * its segment up in; a segment it does not hold never matches.
+   *
+   * A config's prerequisites are checked in list order before any of its rules. Checking one
+   * evaluates the config it names, found in `configsById`, for the same context, its own
+   * prerequisites first, and compares the value served with the prerequisite's target values by
+   * exact text. At the first prerequisite that is not met the config's not-met value is served
+   * with the reason `prerequisite-not-met`, every rule reads `not-evaluated`, and the
+   * prerequisites after it read `not-evaluated` too. A prerequisite is also not met when
+   * `configsById` does not hold its config (`config-not-found`), when checking it would evaluate
+   * a sixth config of a chain that starts at the config being explained (`chain-too-long`), or
+   * when its config serves no value. `prerequisites` reports each one with the key of its config
+   * and that config's own explanation: the value it served, what served it, and its prerequisites
+   * in turn.
    */
-  public explain(config: Config, context?: EvaluationContext, segments?: Segments): EvaluationExplanation {
+  public explain(
+    config: Config,
+    context?: EvaluationContext,
+    segments?: Segments,
+    configsById?: ConfigsById,
+  ): EvaluationExplanation {
+    return this.explainAtChainPosition(config, context, segments, configsById, FIRST_CHAIN_POSITION);
+  }
+
+  private explainAtChainPosition(
+    config: Config,
+    context: EvaluationContext | undefined,
+    segments: Segments | undefined,
+    configsById: ConfigsById | undefined,
+    chainPosition: number,
+  ): EvaluationExplanation {
     const rules = [...(config.target?.rules ?? [])].sort(
       (rule, otherRule) =>
         (rule.order ?? Number.MAX_SAFE_INTEGER) - (otherRule.order ?? Number.MAX_SAFE_INTEGER),
     );
+    const checkedPrerequisites = this.checkPrerequisites(
+      config,
+      context,
+      segments,
+      configsById,
+      chainPosition,
+    );
+    if (!checkedPrerequisites.everyPrerequisiteIsMet) {
+      return {
+        value: config.target?.prerequisitesNotMetValue,
+        valueId: config.target?.prerequisitesNotMetValueId,
+        variationId: config.target?.prerequisitesNotMetVariationId,
+        rolloutShare: undefined,
+        reason: "prerequisite-not-met",
+        servedBy: { kind: "not-met-value" },
+        prerequisites: checkedPrerequisites.explanations,
+        rules: rules.map(notEvaluatedRuleExplanation),
+      };
+    }
+
     const walkedRules: WalkedRule[] = [];
     for (const rule of rules) {
       const walkedRule = this.explainRule(rule, config, context, segments);
@@ -106,14 +191,7 @@ export class ConfigEvaluator {
     }
     const ruleExplanations: RuleExplanation[] = [
       ...walkedRules.map((walkedRule) => walkedRule.explanation),
-      ...rules.slice(walkedRules.length).map(
-        (rule): RuleExplanation => ({
-          ruleId: rule.id,
-          outcome: "not-evaluated",
-          conditions: [],
-          bucket: undefined,
-        }),
-      ),
+      ...rules.slice(walkedRules.length).map(notEvaluatedRuleExplanation),
     ];
     const defaultTargetingRuleValue = (reason: ServingReason): EvaluationExplanation => ({
       value: config.target?.defaultValue,
@@ -122,6 +200,7 @@ export class ConfigEvaluator {
       rolloutShare: undefined,
       reason,
       servedBy: { kind: "default" },
+      prerequisites: checkedPrerequisites.explanations,
       rules: ruleExplanations,
     });
 
@@ -131,6 +210,7 @@ export class ConfigEvaluator {
         ...lastServing.servedValue,
         reason: "found-match",
         servedBy: { kind: "rule", ruleId: lastServing.ruleId },
+        prerequisites: checkedPrerequisites.explanations,
         rules: ruleExplanations,
       };
     }
@@ -138,6 +218,62 @@ export class ConfigEvaluator {
       (walkedRule) => walkedRule.serving.kind === "rollout-skipped-no-identifier",
     );
     return defaultTargetingRuleValue(aRolloutWasSkipped ? "rollout-skipped-no-identifier" : "found-match");
+  }
+
+  private checkPrerequisites(
+    config: Config,
+    context: EvaluationContext | undefined,
+    segments: Segments | undefined,
+    configsById: ConfigsById | undefined,
+    chainPosition: number,
+  ): CheckedPrerequisites {
+    const explanations: PrerequisiteExplanation[] = [];
+    let everyPrerequisiteIsMet = true;
+    for (const prerequisite of config.target?.prerequisites ?? []) {
+      if (!everyPrerequisiteIsMet) {
+        explanations.push({ configId: prerequisite.configId, outcome: "not-evaluated" });
+        continue;
+      }
+      const explanation = this.explainPrerequisite(
+        prerequisite,
+        context,
+        segments,
+        configsById,
+        chainPosition,
+      );
+      explanations.push(explanation);
+      everyPrerequisiteIsMet = explanation.outcome === "met";
+    }
+    return { everyPrerequisiteIsMet, explanations };
+  }
+
+  private explainPrerequisite(
+    prerequisite: Prerequisite,
+    context: EvaluationContext | undefined,
+    segments: Segments | undefined,
+    configsById: ConfigsById | undefined,
+    dependentConfigChainPosition: number,
+  ): PrerequisiteExplanation {
+    const prerequisiteConfig = configsById?.get(prerequisite.configId);
+    if (prerequisiteConfig === undefined) {
+      return { configId: prerequisite.configId, outcome: "config-not-found" };
+    }
+    if (dependentConfigChainPosition === LONGEST_PREREQUISITE_CHAIN) {
+      return { configId: prerequisite.configId, outcome: "chain-too-long" };
+    }
+    const configExplanation = this.explainAtChainPosition(
+      prerequisiteConfig,
+      context,
+      segments,
+      configsById,
+      dependentConfigChainPosition + 1,
+    );
+    return {
+      configId: prerequisite.configId,
+      outcome: servedValueMeets(prerequisite, configExplanation.value) ? "met" : "not-met",
+      configKey: prerequisiteConfig.key,
+      configExplanation,
+    };
   }
 
   private explainRule(

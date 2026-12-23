@@ -360,6 +360,7 @@ describe("ConfigEvaluator.explain", () => {
       rolloutShare: undefined,
       reason: "found-match",
       servedBy: { kind: "rule", ruleId: RULE_B },
+      prerequisites: [],
       rules: [
         { ruleId: RULE_A, outcome: "rollout-skipped-no-identifier", conditions: [], bucket: undefined },
         { ruleId: RULE_B, outcome: "matched", conditions: [], bucket: undefined },
@@ -508,6 +509,7 @@ describe("ConfigEvaluator.explain", () => {
       value: "Disabled",
       reason: "found-match",
       servedBy: { kind: "default" },
+      prerequisites: [],
       rules: [
         {
           ruleId: RULE_A,
@@ -546,6 +548,7 @@ describe("ConfigEvaluator.explain", () => {
       value: "Disabled",
       reason: "found-match",
       servedBy: { kind: "default" },
+      prerequisites: [],
       rules: [],
     });
   });

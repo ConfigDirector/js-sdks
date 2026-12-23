@@ -82,11 +82,24 @@ export type PercentageRule = {
 
 export type Rule = ConditionalRule | PercentageRule;
 
+export const PrerequisiteOperatorList = ["is one of", "is NOT one of"] as const;
+export type PrerequisiteOperator = (typeof PrerequisiteOperatorList)[number];
+
+export type Prerequisite = {
+  configId: string;
+  operator: PrerequisiteOperator;
+  targetValues: string[];
+};
+
 export type TargetingRules = {
   defaultValue: string;
   defaultValueId?: string | undefined;
   defaultVariationId?: string | undefined;
   rules: Rule[];
+  prerequisites?: Prerequisite[] | undefined;
+  prerequisitesNotMetValue?: string | undefined;
+  prerequisitesNotMetValueId?: string | undefined;
+  prerequisitesNotMetVariationId?: string | undefined;
 };
 
 export type Variation = {
@@ -123,6 +136,8 @@ export type Config = {
   variations: Variation[];
   target: TargetingRules;
 };
+
+export type ConfigsById = ReadonlyMap<string, Config>;
 
 export type EvaluationContext = {
   context?: ConfigDirectorContext;
@@ -189,11 +204,22 @@ export type RuleExplanation = {
   bucket: BucketExplanation | undefined;
 };
 
-export type ServedBy = { kind: "rule"; ruleId: string } | { kind: "default" };
+export type ServedBy = { kind: "rule"; ruleId: string } | { kind: "default" } | { kind: "not-met-value" };
+
+export type PrerequisiteExplanation =
+  | {
+      configId: string;
+      outcome: "met" | "not-met";
+      configKey: string;
+      configExplanation: EvaluationExplanation;
+    }
+  | { configId: string; outcome: "config-not-found" | "chain-too-long" | "not-evaluated" };
+
+export type PrerequisiteOutcome = PrerequisiteExplanation["outcome"];
 
 export type RolloutShare = { ruleId: string; shareId: string };
 
-export type ServingReason = "found-match" | "rollout-skipped-no-identifier";
+export type ServingReason = "found-match" | "rollout-skipped-no-identifier" | "prerequisite-not-met";
 
 export type EvaluationExplanation = {
   value: string | undefined;
@@ -202,5 +228,6 @@ export type EvaluationExplanation = {
   rolloutShare: RolloutShare | undefined;
   reason: ServingReason;
   servedBy: ServedBy;
+  prerequisites: PrerequisiteExplanation[];
   rules: RuleExplanation[];
 };
