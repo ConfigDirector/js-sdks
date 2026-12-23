@@ -47,6 +47,46 @@ const deltaBundle = (configs: Record<string, unknown> = {}) => ({
   configs,
 });
 
+const NEW_CHECKOUT_ID = "11111111-1111-4111-8111-111111111111";
+const newCheckoutServing = (defaultValue: string, rules: unknown[]) => ({
+  ...configWithValue("new-checkout", "boolean", defaultValue, rules),
+  id: NEW_CHECKOUT_ID,
+});
+const newCheckoutForAna = newCheckoutServing("false", [
+  {
+    id: "33333333-3333-4333-8333-333333333333",
+    order: 0,
+    type: "conditional",
+    target: "value",
+    value: "true",
+    valueId: "value-id-new-checkout-enabled",
+    conditions: [
+      {
+        id: "44444444-4444-4444-8444-444444444444",
+        attribute: "identifier",
+        operator: "equals",
+        targetType: "text",
+        targetValues: ["ana"],
+      },
+    ],
+  },
+]);
+const expressPay = {
+  id: "22222222-2222-4222-8222-222222222222",
+  key: "express-pay",
+  type: "boolean",
+  variations: [],
+  target: {
+    environmentId: "10000000-0000-0000-0000-000000000000",
+    defaultValue: "true",
+    defaultValueId: "value-id-express-pay-enabled",
+    prerequisites: [{ configId: NEW_CHECKOUT_ID, operator: "is one of", targetValues: ["true"] }],
+    prerequisitesNotMetValue: "false",
+    prerequisitesNotMetValueId: "value-id-express-pay-not-met",
+    rules: [],
+  },
+};
+
 const server = setupServer();
 const logger = createStubbedLogger();
 
@@ -511,6 +551,54 @@ describe("ConfigDirectorProvider (via @openfeature/server-sdk)", () => {
       });
     });
 
+    describe("a config with a prerequisite", () => {
+      test("resolves a context that fails the prerequisite to the not-met value with DEFAULT and its value ID", async () => {
+        server.use(
+          sseHandler((controller) =>
+            controller.enqueue(
+              message(fullBundle({ "new-checkout": newCheckoutForAna, "express-pay": expressPay })),
+            ),
+          ),
+        );
+        await OpenFeature.setProviderAndWait(new ConfigDirectorProvider("sdk-key", { logger }));
+
+        const details = await OpenFeature.getClient().getBooleanDetails("express-pay", true, {
+          targetingKey: "cleo",
+        });
+
+        expect(details).toEqual({
+          flagKey: "express-pay",
+          flagMetadata: {},
+          value: false,
+          reason: "DEFAULT",
+          variant: "value-id-express-pay-not-met",
+        });
+      });
+
+      test("resolves a context that meets the prerequisite to the value the config's targeting rules serve with TARGETING_MATCH", async () => {
+        server.use(
+          sseHandler((controller) =>
+            controller.enqueue(
+              message(fullBundle({ "new-checkout": newCheckoutForAna, "express-pay": expressPay })),
+            ),
+          ),
+        );
+        await OpenFeature.setProviderAndWait(new ConfigDirectorProvider("sdk-key", { logger }));
+
+        const details = await OpenFeature.getClient().getBooleanDetails("express-pay", false, {
+          targetingKey: "ana",
+        });
+
+        expect(details).toEqual({
+          flagKey: "express-pay",
+          flagMetadata: {},
+          value: true,
+          reason: "TARGETING_MATCH",
+          variant: "value-id-express-pay-enabled",
+        });
+      });
+    });
+
     test("resolves a config without a value to the in-code default value with DEFAULT", async () => {
       server.use(
         sseHandler((controller) =>
@@ -784,6 +872,30 @@ describe("ConfigDirectorProvider (via @openfeature/server-sdk)", () => {
       await vi.waitFor(() => expect(flagsChanged).toHaveLength(2));
       expect(flagsChanged[1]).toEqual(["greeting", "farewell"]);
       expect(await client.getStringValue("farewell", "default")).toBe("default");
+    });
+
+    test("lists a flag in PROVIDER_CONFIGURATION_CHANGED when a config push carries only its prerequisite config", async () => {
+      server.use(
+        sseHandler((controller) => {
+          controller.enqueue(
+            message(fullBundle({ "new-checkout": newCheckoutForAna, "express-pay": expressPay })),
+          );
+          setTimeout(() => {
+            controller.enqueue(message(deltaBundle({ "new-checkout": newCheckoutServing("true", []) })));
+          }, 10);
+        }),
+      );
+      const client = OpenFeature.getClient();
+      const flagsChanged: (readonly string[] | undefined)[] = [];
+      client.addHandler(ProviderEvents.ConfigurationChanged, (details: unknown) =>
+        flagsChanged.push((details as { flagsChanged?: string[] } | undefined)?.flagsChanged),
+      );
+
+      await OpenFeature.setProviderAndWait(new ConfigDirectorProvider("sdk-key", { logger }));
+
+      await vi.waitFor(() => expect(flagsChanged).toHaveLength(2));
+      expect([...(flagsChanged[1] ?? [])].sort()).toEqual(["express-pay", "new-checkout"]);
+      expect(await client.getBooleanValue("express-pay", false, { targetingKey: "cleo" })).toBe(true);
     });
   });
 

@@ -65,10 +65,7 @@ const LONGEST_PREREQUISITE_CHAIN = 5;
 const FIRST_CHAIN_POSITION = 1;
 
 const servedValueMeets = (prerequisite: Prerequisite, servedValue: string | undefined): boolean => {
-  if (servedValue == null) {
-    return false;
-  }
-  const servedValueIsListed = prerequisite.targetValues.includes(servedValue);
+  const servedValueIsListed = servedValue != null && prerequisite.targetValues.includes(servedValue);
   switch (prerequisite.operator.toLowerCase()) {
     case "is one of":
       return servedValueIsListed;
@@ -135,11 +132,10 @@ export class ConfigEvaluator {
    * exact text. At the first prerequisite that is not met the config's not-met value is served
    * with the reason `prerequisite-not-met`, every rule reads `not-evaluated`, and the
    * prerequisites after it read `not-evaluated` too. A prerequisite is also not met when
-   * `configsById` does not hold its config (`config-not-found`), when checking it would evaluate
-   * a sixth config of a chain that starts at the config being explained (`chain-too-long`), or
-   * when its config serves no value. `prerequisites` reports each one with the key of its config
-   * and that config's own explanation: the value it served, what served it, and its prerequisites
-   * in turn.
+   * `configsById` does not hold its config (`config-not-found`), or when checking it would evaluate
+   * a sixth config of a chain that starts at the config being explained (`chain-too-long`).
+   * `prerequisites` reports each one with the key of its config and that config's own
+   * explanation: the value it served, what served it, and its prerequisites in turn.
    */
   public explain(
     config: Config,

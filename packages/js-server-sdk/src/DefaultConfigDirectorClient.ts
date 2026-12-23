@@ -3,6 +3,7 @@ import { PollingTransport } from "./PollingTransport";
 import { OfflineTransport } from "./OfflineTransport";
 import { planConnection, type ConnectionPlan, type LiveConnectionMode } from "./connection-plan";
 import { ConfigEvaluator, servedConfigState } from "@config-evaluator/ConfigEvaluator";
+import type { ConfigsById } from "@config-evaluator/types";
 import { getRequestedType, parseConfigValue } from "@shared/value-parser";
 import type {
   ConfigDirectorContext,
@@ -82,10 +83,34 @@ const usesAnySegment = (definition: ConfigDefinition, segmentIds: Set<string>): 
       ),
   );
 
+const hasPrerequisiteOnAnyConfig = (definition: ConfigDefinition, configIds: Set<string>): boolean =>
+  (definition.target?.prerequisites ?? []).some((prerequisite) => configIds.has(prerequisite.configId));
+
+const withDependentConfigKeys = (
+  updatedKeys: string[],
+  configs: Record<string, ConfigDefinition>,
+): string[] => {
+  const listedKeys = new Set(updatedKeys);
+  let newlyListedConfigs = Object.entries(configs).filter(([key]) => listedKeys.has(key));
+  while (newlyListedConfigs.length > 0) {
+    const newlyListedConfigIds = new Set(newlyListedConfigs.map(([, definition]) => definition.id));
+    newlyListedConfigs = Object.entries(configs).filter(
+      ([key, definition]) =>
+        !listedKeys.has(key) && hasPrerequisiteOnAnyConfig(definition, newlyListedConfigIds),
+    );
+    newlyListedConfigs.forEach(([key]) => listedKeys.add(key));
+  }
+  return [...listedKeys];
+};
+
+const configsByIdOf = (configs: Record<string, ConfigDefinition>): ConfigsById =>
+  new Map(Object.values(configs).map((definition) => [definition.id, definition]));
+
 export class DefaultConfigDirectorClient implements ConfigDirectorClient {
   private logger: ConfigDirectorLogger;
   private usageEventCollector: ServerTelemetryClient;
   private configSet: ConfigBundle | undefined;
+  private configsById: ConfigsById = new Map();
   private handlersMap: Map<string, WatchHandlerWithOptions<any>[]> = new Map();
   private transport: Transport;
   private eventEmitter = new EventEmitter();
@@ -141,6 +166,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
           ...configBundle.segments,
         };
       }
+      this.configsById = configsByIdOf(this.configSet.configs);
       const keys = this.findKeysUpdatedBy(configBundle);
       this.eventEmitter.emit("configsUpdated", { keys, removedKeys });
       this.updateWatchers([...keys, ...removedKeys]);
@@ -317,10 +343,14 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
 
   private findKeysUpdatedBy(configBundle: ConfigBundle): string[] {
     const carriedSegmentIds = new Set(Object.keys(configBundle.segments ?? {}));
-    const keysUsingCarriedSegments = Object.entries(this.configSet?.configs ?? {})
+    const heldConfigs = this.configSet?.configs ?? {};
+    const keysUsingCarriedSegments = Object.entries(heldConfigs)
       .filter(([, definition]) => usesAnySegment(definition, carriedSegmentIds))
       .map(([key]) => key);
-    return [...new Set([...Object.keys(configBundle.configs), ...keysUsingCarriedSegments])];
+    return withDependentConfigKeys(
+      [...Object.keys(configBundle.configs), ...keysUsingCarriedSegments],
+      heldConfigs,
+    );
   }
 
   private updateWatchers(configKeys: string[]) {
@@ -406,6 +436,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
         configDefinition,
         { context, metadata: this.metaContext },
         this.configSet?.segments,
+        this.configsById,
       );
       const configState = servedConfigState(configDefinition, explanation);
       const parseResult = parseConfigValue<T>(configState, defaultValue);
@@ -565,6 +596,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
           config,
           { context, metadata: this.metaContext },
           this.configSet?.segments,
+          this.configsById,
         ),
       ]),
     );

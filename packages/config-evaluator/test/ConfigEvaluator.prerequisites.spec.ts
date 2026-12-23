@@ -491,8 +491,26 @@ describe("ConfigEvaluator with prerequisites", () => {
       expect(explanation.prerequisites).toEqual([{ configId: GATE_ID, outcome: "config-not-found" }]);
     });
 
-    test("does not meet 'is NOT one of' when the prerequisite config serves no value", () => {
+    test("meets 'is NOT one of' when the prerequisite config serves no value, which no list holds", () => {
       const dependent = dependentOn(prerequisiteOn(GATE_ID, "is NOT one of", "true"));
+      const gateWithoutAValue = {
+        ...flagServing(GATE_ID, "gate", "false"),
+        target: { rules: [] },
+      } as unknown as Config;
+
+      const explanation = evaluator.explain(
+        dependent,
+        { context: { id: "u1" } },
+        {},
+        configsByIdOf(gateWithoutAValue, dependent),
+      );
+
+      expect(explanation.value).toEqual("default");
+      expect(explanation.prerequisites[0]?.outcome).toEqual("met");
+    });
+
+    test("does not meet 'is one of' when the prerequisite config serves no value", () => {
+      const dependent = dependentOn(prerequisiteOn(GATE_ID, "is one of", "true"));
       const gateWithoutAValue = {
         ...flagServing(GATE_ID, "gate", "false"),
         target: { rules: [] },
