@@ -89,9 +89,13 @@ const hasPrerequisiteOnAnyConfig = (definition: ConfigDefinition, configIds: Set
 const withDependentConfigKeys = (
   updatedKeys: string[],
   configs: Record<string, ConfigDefinition>,
+  previousConfigs: Record<string, ConfigDefinition>,
 ): string[] => {
   const listedKeys = new Set(updatedKeys);
-  let newlyListedConfigs = Object.entries(configs).filter(([key]) => listedKeys.has(key));
+  const updatedAndReplacedConfigs = [...Object.entries(configs), ...Object.entries(previousConfigs)].filter(
+    ([key]) => listedKeys.has(key),
+  );
+  let newlyListedConfigs = updatedAndReplacedConfigs;
   while (newlyListedConfigs.length > 0) {
     const newlyListedConfigIds = new Set(newlyListedConfigs.map(([, definition]) => definition.id));
     newlyListedConfigs = Object.entries(configs).filter(
@@ -164,6 +168,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     this.transport.on("configBundleReceived", (configBundle: ConfigBundle) => {
       this.readyResolve?.(false);
       const removedKeys = this.findKeysRemovedBy(configBundle);
+      const previousConfigs = this.configSet?.configs ?? {};
       if (!this.configSet || configBundle.kind == "full") {
         this.configSet = configBundle;
       } else {
@@ -181,7 +186,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
         this.configSet.configs,
         configBundle.configs,
       );
-      const keys = this.findKeysUpdatedBy(configBundle);
+      const keys = this.findKeysUpdatedBy(configBundle, previousConfigs);
       this.eventEmitter.emit("configsUpdated", { keys, removedKeys });
       this.updateWatchers([...keys, ...removedKeys]);
       this.logger.debug(
@@ -355,7 +360,10 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     );
   }
 
-  private findKeysUpdatedBy(configBundle: ConfigBundle): string[] {
+  private findKeysUpdatedBy(
+    configBundle: ConfigBundle,
+    previousConfigs: Record<string, ConfigDefinition>,
+  ): string[] {
     const carriedSegmentIds = new Set(Object.keys(configBundle.segments ?? {}));
     const heldConfigs = this.configSet?.configs ?? {};
     const keysUsingCarriedSegments = Object.entries(heldConfigs)
@@ -364,6 +372,7 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
     return withDependentConfigKeys(
       [...Object.keys(configBundle.configs), ...keysUsingCarriedSegments],
       heldConfigs,
+      previousConfigs,
     );
   }
 

@@ -852,5 +852,24 @@ describe("prerequisites", () => {
       expect(client.getValue("chain-1", "in-code default")).toEqual("closed");
       client.dispose();
     });
+
+    test("call the watchers of a dependent config, and list it in configsUpdated, when a delta gives its prerequisite config's key to a config with another ID", async () => {
+      streaming(
+        bundle("full", [chainConfigRequiring(1, 2), chainConfigServing(2, "open")]),
+        bundle("delta", [{ ...chainConfigServing(2, "open"), id: chainConfigId(3) }]),
+      );
+      const updates: ConfigsUpdate[] = [];
+      const dependentConfigValues: string[] = [];
+      const client = createClient("sdk-key", { logger });
+      client.on("configsUpdated", (update) => updates.push(update));
+      client.watch("chain-1", "in-code default", (value: string) => dependentConfigValues.push(value));
+      await client.initialize();
+
+      await vi.waitFor(() => expect(updates).toHaveLength(2));
+      expect([...(updates[1]?.keys ?? [])].sort()).toEqual(["chain-1", "chain-2"]);
+      expect(updates[1]?.removedKeys).toEqual([]);
+      expect(dependentConfigValues).toEqual(["open", "closed"]);
+      client.dispose();
+    });
   });
 });
