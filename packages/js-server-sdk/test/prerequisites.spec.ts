@@ -207,6 +207,8 @@ const chainConfigRequiring = (position: number, prerequisiteConfigPosition: numb
   },
 });
 
+const underItsOldKey = (config: ConfigFixture): ConfigFixture => ({ ...config, key: `old-${config.key}` });
+
 const chainOfFive = [
   chainConfigRequiring(1, 2),
   chainConfigRequiring(2, 3),
@@ -784,6 +786,70 @@ describe("prerequisites", () => {
 
       await vi.waitFor(() => expect(updates).toHaveLength(2));
       expect([...(updates[1]?.keys ?? [])].sort()).toEqual(["chain-1", "chain-2"]);
+      client.dispose();
+    });
+
+    test("check a prerequisite on a renamed config against the update that carried only its current key", async () => {
+      streaming(
+        bundle("full", [chainConfigRequiring(1, 2), chainConfigServing(2, "shut"), underItsOldKey(chainConfigServing(2, "shut"))]),
+        bundle("delta", [chainConfigServing(2, "open")]),
+      );
+      const updates: ConfigsUpdate[] = [];
+      const client = createClient("sdk-key", { logger });
+      client.on("configsUpdated", (update) => updates.push(update));
+      await client.initialize();
+
+      await vi.waitFor(() => expect(updates).toHaveLength(2));
+      expect(client.getValue("chain-2", "in-code default")).toEqual("open");
+      expect(client.getValue("chain-1", "in-code default")).toEqual("open");
+      client.dispose();
+    });
+
+    test("keep checking a prerequisite on a renamed config against its newest definition after an update of another config", async () => {
+      streaming(
+        bundle("full", [chainConfigRequiring(1, 2), chainConfigServing(2, "shut"), underItsOldKey(chainConfigServing(2, "shut"))]),
+        bundle("delta", [chainConfigServing(2, "open")]),
+        bundle("delta", [chainConfigServing(3, "open")]),
+      );
+      const updates: ConfigsUpdate[] = [];
+      const client = createClient("sdk-key", { logger });
+      client.on("configsUpdated", (update) => updates.push(update));
+      await client.initialize();
+
+      await vi.waitFor(() => expect(updates).toHaveLength(3));
+      expect(client.getValue("chain-1", "in-code default")).toEqual("open");
+      client.dispose();
+    });
+
+    test("keep serving the old key of a renamed config after an update that carries only its new key", async () => {
+      streaming(
+        bundle("full", [underItsOldKey(chainConfigServing(2, "open"))]),
+        bundle("delta", [chainConfigServing(2, "open")]),
+      );
+      const updates: ConfigsUpdate[] = [];
+      const client = createClient("sdk-key", { logger });
+      client.on("configsUpdated", (update) => updates.push(update));
+      await client.initialize();
+
+      await vi.waitFor(() => expect(updates).toHaveLength(2));
+      expect(client.getValue("chain-2", "in-code default")).toEqual("open");
+      expect(client.getValue("old-chain-2", "in-code default")).toEqual("open");
+      client.dispose();
+    });
+
+    test("stop meeting a prerequisite once its config's key belongs to a config with another ID", async () => {
+      streaming(
+        bundle("full", [chainConfigRequiring(1, 2), chainConfigServing(2, "open")]),
+        bundle("delta", [{ ...chainConfigServing(2, "open"), id: chainConfigId(3) }]),
+      );
+      const updates: ConfigsUpdate[] = [];
+      const client = createClient("sdk-key", { logger });
+      client.on("configsUpdated", (update) => updates.push(update));
+      await client.initialize();
+
+      await vi.waitFor(() => expect(updates).toHaveLength(2));
+      expect(client.getValue("chain-2", "in-code default")).toEqual("open");
+      expect(client.getValue("chain-1", "in-code default")).toEqual("closed");
       client.dispose();
     });
   });

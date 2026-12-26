@@ -103,8 +103,18 @@ const withDependentConfigKeys = (
   return [...listedKeys];
 };
 
-const configsByIdOf = (configs: Record<string, ConfigDefinition>): ConfigsById =>
-  new Map(Object.values(configs).map((definition) => [definition.id, definition]));
+const newestConfigsById = (
+  previousConfigsById: ConfigsById,
+  heldConfigs: Record<string, ConfigDefinition>,
+  receivedConfigs: Record<string, ConfigDefinition>,
+): ConfigsById => {
+  const heldConfigIds = new Set(Object.values(heldConfigs).map((definition) => definition.id));
+  const stillHeldConfigsById = [...previousConfigsById].filter(([configId]) => heldConfigIds.has(configId));
+  const receivedConfigsById = Object.values(receivedConfigs).map(
+    (definition) => [definition.id, definition] as const,
+  );
+  return new Map([...stillHeldConfigsById, ...receivedConfigsById]);
+};
 
 export class DefaultConfigDirectorClient implements ConfigDirectorClient {
   private logger: ConfigDirectorLogger;
@@ -166,7 +176,11 @@ export class DefaultConfigDirectorClient implements ConfigDirectorClient {
           ...configBundle.segments,
         };
       }
-      this.configsById = configsByIdOf(this.configSet.configs);
+      this.configsById = newestConfigsById(
+        this.configsById,
+        this.configSet.configs,
+        configBundle.configs,
+      );
       const keys = this.findKeysUpdatedBy(configBundle);
       this.eventEmitter.emit("configsUpdated", { keys, removedKeys });
       this.updateWatchers([...keys, ...removedKeys]);
