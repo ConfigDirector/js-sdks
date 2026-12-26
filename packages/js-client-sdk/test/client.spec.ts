@@ -1,5 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { createClient, ConfigDirectorInitializationError } from "../src";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { createClient as createSdkClient, ConfigDirectorInitializationError } from "../src";
 import { SSE_URL, POLL_URL, createStubbedLogger, sleep, forgetCachedValues } from "./helpers";
 import { commands } from "vitest/browser";
 
@@ -18,6 +18,12 @@ const delta = (configs: object) => ({
 });
 
 const logger = createStubbedLogger();
+
+const createClient = ((...clientArguments: [any, any?]) => {
+  const client = createSdkClient(...clientArguments);
+  onTestFinished(() => client.dispose());
+  return client;
+}) as typeof createSdkClient;
 
 describe("ConfigDirectorClient", () => {
   beforeAll(async () => {

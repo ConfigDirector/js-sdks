@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, test, expect, vi } from "vitest";
+import { afterAll, beforeAll, describe, test, expect, onTestFinished, vi } from "vitest";
 import { commands } from "vitest/browser";
 import { cleanup, render, screen, fireEvent } from "@testing-library/vue";
-import { createApp, defineComponent } from "vue";
-import { ConfigDirectorPlugin } from "../src/plugin";
+import { createApp, defineComponent, inject, type App } from "vue";
+import { ConfigDirectorClientKey, ConfigDirectorPlugin as SdkPlugin } from "../src/plugin";
 import { initializeClient } from "../src/client";
 import { useConfigValue } from "../src/composables/useConfigValue";
 import { useClientStatus } from "../src/composables/useClientStatus";
@@ -11,6 +11,14 @@ import { POLLING_URL, SSE_URL, TELEMETRY_URL, createStubbedLogger, sleep } from 
 import { ConfigDirectorValidationError } from "@shared/errors";
 
 const logger = createStubbedLogger();
+
+const ConfigDirectorPlugin = {
+  install: (app: App, optionsOrClient: Parameters<typeof SdkPlugin.install>[1]) => {
+    SdkPlugin.install(app, optionsOrClient);
+    const client = app.runWithContext(() => inject(ConfigDirectorClientKey));
+    onTestFinished(() => client?.dispose());
+  },
+};
 
 const full = (configs: object = {}) => ({
   environmentId: "10000000-0000-0000-0000-000000000000",
@@ -604,6 +612,7 @@ describe("pre-initialized client flow", () => {
       ]);
 
       const client = await initializeClient({ sdkKey: "dummy-key", logger });
+      onTestFinished(() => client.dispose());
 
       expect(client.isReady).toBe(true);
       expect(client.getValue("example-config", "Default")).toBe("Hello");
